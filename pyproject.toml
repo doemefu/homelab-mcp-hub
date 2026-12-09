@@ -20,7 +20,7 @@ dependencies = [
     "recurring-ical-events==3.8.2",
     # Token store (spec 080 §7.2, #171): AES-256-GCM via cryptography (approved runtime, transitive of pyjwt[crypto]),
     # PostgreSQL driver psycopg[binary] (approved D34).
-    "cryptography==50.0.2",
+    "cryptography==51.0.1",
     "psycopg[binary]==3.3.9",
 ]
 
@@ -31,7 +31,7 @@ dev = [
     "pytest==9.2.0",
     "pytest-httpserver==1.2.1",
     # Imported directly by tests/support/keys.py and scripts/dev_token.py (approved in spec 080 §9.3).
-    "cryptography==50.0.2",
+    "cryptography==51.0.1",
 ]
 
 [tool.uv]
