@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- [uv](https://docs.astral.sh/uv/) (CI and the image pin 0.13.12; another local patch version works)
+- [uv](https://docs.astral.sh/uv/) (CI and the image pin 0.13.13; another local patch version works)
 - Python 3.13 (`.python-version`)
 - Docker (image build, `scripts/smoke_image.sh` and the provider test containers)
 - Optional: `actionlint`, `kubectl` and `conftest` for the workflow and manifest checks
