@@ -39,7 +39,7 @@ A read-only remote MCP server for the owner's mail and calendars. It is a pure O
 | Mail | IMAPClient 4.1.0 |
 | Calendar | icalendar 7.3.0, recurring-ical-events 3.8.2 (CalDAV requests over httpx2), tzdata 2026.6 |
 | Token store | psycopg[binary] 3.3.6 (sync API), cryptography 50.0.2 (AES-256-GCM; direct runtime pin) |
-| Tooling | uv 0.13.12 (CI and image), ruff 0.17.3, mypy 2.4.1 `--strict`, pytest 9.2.0, pytest-httpserver 1.2.0 |
+| Tooling | uv 0.13.13 (CI and image), ruff 0.17.3, mypy 2.4.1 `--strict`, pytest 9.2.0, pytest-httpserver 1.2.0 |
 
 ## Conventions
 
