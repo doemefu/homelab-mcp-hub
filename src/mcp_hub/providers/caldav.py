@@ -19,7 +19,7 @@ import warnings
 import xml.etree.ElementTree as ET
 import xml.parsers.expat
 from collections import Counter, OrderedDict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from types import FrameType
@@ -34,6 +34,7 @@ import recurring_ical_events
 import recurring_ical_events.series.rrule as _library_rrule
 from icalendar.error import GloballyUniqueTZIDGuessed
 from icalendar.timezone import tzp
+from recurring_ical_events.adapters.event import EventAdapter
 
 from mcp_hub.logging import log_event
 from mcp_hub.providers.base import MAX_HTTP_RESPONSE_BYTES, PROVIDER_TIMEOUT_SECONDS, ProviderError, read_capped
@@ -57,11 +58,20 @@ MAX_RAW_OBJECT_BYTES: Final = 4 * MAX_OBJECT_BYTES  # raw object, refused before
 MAX_COMPONENTS_PER_OBJECT: Final = 1000  # VEVENT components (master and overrides) per object
 MAX_TIMEZONES_PER_OBJECT: Final = 20  # VTIMEZONE components per object (real objects carry one to three)
 _ORDINAL_DAY: Final = re.compile(r"^\s*[+-]?\d")  # BYDAY entry with an ordinal, e.g. 1MO, -1FR
-_TIME_OF_DAY_PARTS: Final = ("BYMINUTE", "BYSECOND")  # at most one value each; BYHOUR lists are allowed (<= 24/day)
+# BYHOUR lists are allowed (<= 24 a day) and BYSECOND has one value. With a BYMINUTE list the times of day (BYHOUR
+# count x BYMINUTE count) are held to the same 24, so no rule puts more instances into the window than BYHOUR can.
+MAX_TIMES_PER_DAY: Final = 24
+# Values per rule part. The longest useful list has one value per day of a year.
+MAX_RULE_PART_VALUES: Final = 366
 EARLIEST_START: Final = date(1900, 1, 1)  # only for DAILY and WEEKLY rules (iterated from DTSTART)
 # dateutil keeps every occurrence it iterates from DTSTART (60-90 bytes each) and the CPU deadline does not bound
 # memory: a rule whose estimated occurrences up to the window end exceed this is refused before expansion.
 MAX_ITERATED_OCCURRENCES: Final = 20_000
+# Master occurrences iterated again for overrides (see _repeated_iterations), summed over the object. Leaves room for
+# a weekly series with 600 such overrides (about 180,000); about 0.3-0.8 s CPU on a laptop.
+MAX_REPEATED_ITERATIONS: Final = 200_000
+# dateutil looks at every day of a yearly or monthly period, so such a period costs about that many daily ones.
+_PERIOD_COST: Final = {"YEARLY": 20, "MONTHLY": 4, "WEEKLY": 1, "DAILY": 1}
 # Only RFC 5545 rule parts (dateutil also understands BYEASTER and others the bound does not model), and only where
 # RFC 5545 allows them for the frequency (second confirmation pass of PR #11, E1/E2).
 RFC5545_RULE_PARTS: Final = frozenset(
@@ -298,11 +308,13 @@ def _overlaps(low: datetime, high: datetime, start: datetime, end: datetime) -> 
 
 
 class ObjectSkippedError(Exception):
-    """A calendar object the hub does not expand; `reason` is a fixed outcome for the log (spec 080 rev. 4.5 D62)."""
+    """A calendar object the hub does not expand; `reason` is a fixed outcome for the log (spec 080 rev. 4.5 D62).
+    `remember`: finding out cost noticeable CPU and does not depend on the window, so the digest is kept."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, *, remember: bool = False) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.remember = remember
 
 
 class _ExpansionTooSlow(BaseException):
@@ -318,19 +330,24 @@ class CalendarPage:
 
 
 class SlowObjectCache:
-    """Digests of objects that hit the CPU deadline, so a hostile object costs its 2 s once per process, not on every
-    call. Bounded, oldest first out, in memory only; holds SHA-256 digests of the raw calendar data, nothing else."""
+    """Digests of objects that hit the CPU deadline or hold a rule that never matches, with that skip reason, so a
+    hostile object costs its CPU once per process, not on every call. Bounded, oldest first out, in memory only; holds
+    SHA-256 digests of the raw calendar data and the fixed reason, nothing else."""
 
     def __init__(self, size: int = SLOW_OBJECT_CACHE_SIZE) -> None:
         self._size = size
-        self._digests: OrderedDict[str, None] = OrderedDict()
+        self._digests: OrderedDict[str, str] = OrderedDict()
         self._lock = threading.Lock()
 
-    def add(self, digest: str) -> None:
+    def add(self, digest: str, reason: str = "expansion_too_slow") -> None:
         with self._lock:
-            self._digests[digest] = None
+            self._digests[digest] = reason
             while len(self._digests) > self._size:
                 self._digests.popitem(last=False)
+
+    def reason(self, digest: str) -> str | None:
+        with self._lock:
+            return self._digests.get(digest)
 
     def __contains__(self, digest: object) -> bool:
         with self._lock:
@@ -546,7 +563,8 @@ def _zone_rule(value: bytes) -> icalendar.vRecur:
 @dataclass(slots=True)
 class _ZoneComponent:
     rules: list[icalendar.vRecur] = field(default_factory=list)
-    start: date | None = None
+    start: date | None = None  # the earliest DTSTART
+    last_start: date = date.min  # the last DTSTART, which is the one dateutil uses
 
 
 def zone_iteration_bound(rule: icalendar.vRecur, start: date, end: date = date.max) -> int:
@@ -581,6 +599,26 @@ def zone_iteration_bound(rule: icalendar.vRecur, start: date, end: date = date.m
     return max(1, bound)
 
 
+def _uncapped_rule(text: str, start: date, years: int = 0) -> Iterator[datetime]:
+    """The occurrences of the rule without COUNT and UNTIL, from `start` moved by `years`."""
+    kept = [part for part in text.split(";") if part.split("=", 1)[0].strip().upper() not in ("COUNT", "UNTIL")]
+    begin = datetime.combine(start, start.time() if isinstance(start, datetime) else time())
+    return iter(DATEUTIL_RRULESTR(";".join(kept), dtstart=begin.replace(year=begin.year + years)))
+
+
+def _can_match(text: str, start: date) -> bool:
+    """Whether dateutil finds an occurrence of the rule in the 400 years after `start`. Without one it would iterate up
+    to the year 9999 on every call, whatever COUNT or UNTIL say: both end the iteration only at an occurrence.
+
+    The Gregorian calendar repeats every 400 years (146,097 days, 20,871 whole weeks), so the rule is asked for its
+    first occurrence from the same day 400 x n years later, in 9200-9599, where dateutil's own end (9999) stops the walk
+    after 400-799 years. For a rule that matches this is the walk the expansion does anyway."""
+    try:
+        return next(_uncapped_rule(text, start, (9599 - start.year) // 400 * 400), None) is not None
+    except Exception:  # dateutil cannot evaluate the rule: the expansion fails on it and the object is skipped there
+        return True
+
+
 def _zone_iterations(components: list[_ZoneComponent]) -> int:
     # A DTSTART that cannot be read counts from the year 1, which still bounds the iteration from above.
     return sum(zone_iteration_bound(rule, c.start or date.min) for c in components for rule in c.rules)
@@ -613,8 +651,13 @@ def _screen_zones(text: bytes) -> set[tuple[str, ...]]:
         elif name == b"END":
             closed.append(open_components.pop())
             # icalendar builds a zone when its END line arrives; a VTIMEZONE left open is never built.
-            if not open_components and _zone_iterations(closed) > MAX_ITERATED_OCCURRENCES:
-                raise ObjectSkippedError("rule_refused")
+            if not open_components:
+                if _zone_iterations(closed) > MAX_ITERATED_OCCURRENCES:
+                    raise ObjectSkippedError("rule_refused")
+                for c in closed:
+                    texts = [cast(Callable[[], bytes], rule.to_ical)().decode() for rule in c.rules]
+                    if not all(_can_match(text, c.last_start) for text in texts):
+                        raise ObjectSkippedError("rule_refused", remember=True)
         elif name in (b"RRULE", b"EXRULE", b"RDATE", b"DTSTART"):
             content = _PROPERTY_VALUE.fullmatch(line)
             if content is None or name == b"EXRULE":
@@ -637,6 +680,7 @@ def _screen_zones(text: bytes) -> set[tuple[str, ...]]:
                 except ValueError:
                     begin = date.min
                 component.start = begin if component.start is None else min(component.start, begin)
+                component.last_start = begin
     return approved
 
 
@@ -650,12 +694,13 @@ def _byday_entries(rule: icalendar.vRecur) -> tuple[int, int]:
     return ordinals, _count(rule, "BYDAY") - ordinals
 
 
-def iteration_bound(rule: icalendar.vRecur, start: date, window_end: date) -> int:
+def iteration_bound(rule: icalendar.vRecur, start: date, window_end: date, *, capped: bool = True) -> int:
     """Upper bound of the occurrences the expansion library iterates from DTSTART up to the window end (spec 080
     rev. 4.5 D62, confirmation review C1). Deliberately conservative: periods are rounded up and each period counts
-    the most occurrences its BY lists allow. A property test compares it with dateutil."""
+    the most occurrences its BY lists allow. A property test compares it with dateutil. COUNT and
+    UNTIL end the iteration only at an occurrence; `capped=False` leaves them out to bound the periods walked."""
     end = window_end
-    for until in _values(rule.get("UNTIL")):
+    for until in _values(rule.get("UNTIL")) if capped else []:
         day = until.date() if isinstance(until, datetime) else until
         if isinstance(day, date):
             end = min(end, day + timedelta(days=1))  # a day of slack for UTC vs. local dates
@@ -695,17 +740,72 @@ def iteration_bound(rule: icalendar.vRecur, start: date, window_end: date) -> in
         per_period = min(7, max(1, _count(rule, "BYDAY")))
     else:
         per_period = 1
-    bound = periods * per_period * max(1, _count(rule, "BYHOUR"))  # BYMINUTE/BYSECOND carry at most one value
+    # dateutil's times of a day are the product of the three sets; BYSECOND carries at most one value.
+    bound = periods * per_period * max(1, _count(rule, "BYHOUR")) * max(1, _count(rule, "BYMINUTE"))
     counts = _values(rule.get("COUNT"))
-    if counts:
+    # The library drops a negative COUNT and iterates on, so a non-positive one does not cap the bound.
+    if capped and counts and cast(int, counts[0]) > 0:
         bound = min(bound, cast(int, counts[0]))
+    positions = _count(rule, "BYSETPOS")
+    if positions > 1:  # each listed position is looked up in every period
+        bound = max(bound, periods * positions)
     return max(1, bound)
+
+
+def _day(value: date) -> date:
+    return value.date() if isinstance(value, datetime) else value
+
+
+def _query_shift(components: list[icalendar.cal.Component]) -> timedelta:
+    """How far the library iterates past the window end: with a RANGE=THISANDFUTURE override it widens every query by
+    the time instances were moved back. The largest move of any override, because the library may take it from another
+    override with the same RECURRENCE-ID."""
+    overrides = [EventAdapter(c) for c in components if "RECURRENCE-ID" in c]
+    if not any(override.this_and_future for override in overrides):
+        return timedelta(0)
+    moved = cast(timedelta, max(override.extend_query_span_by[1] for override in overrides))
+    return moved + timedelta(days=1)
+
+
+def _repeated_iterations(
+    components: list[icalendar.cal.Component], master: tuple[icalendar.vRecur, str, date] | None, shift: timedelta
+) -> int:
+    """Upper bound of the work repeated for overrides, in daily periods: for each one with recurrence properties of its
+    own and a SEQUENCE below the master's, the library walks the master's dates and rule from the start to the first
+    occurrence after the override's RECURRENCE-ID (Series.skip_core_modification). `master` is the rule, its text and
+    its start."""
+    masters = [c for c in components if "RECURRENCE-ID" not in c]
+    sequence = max((c.get("SEQUENCE", -1) for c in masters), default=-1)
+    ends = sorted(
+        _day(c.decoded("RECURRENCE-ID")) + shift + timedelta(days=2)
+        for c in components
+        if "RECURRENCE-ID" in c and {"RRULE", "RDATE", "EXDATE"} & set(c) and c.get("SEQUENCE", -1) < sequence
+    )
+    dates = len(ends) * (1 + sum(_date_count(c, "RDATE") for c in masters))
+    if master is None or not ends:
+        return dates
+    rule, text, start = master
+    cost = _PERIOD_COST[str(_values(rule.get("FREQ"))[0]).upper()]
+
+    def work(end: date) -> int:
+        return cost * iteration_bound(rule, _day(start), end, capped=False)
+
+    total = dates + sum(map(work, ends))
+    if total > MAX_REPEATED_ITERATIONS:  # refused without walking the rule
+        return total
+    total, stop, occurrences = dates, date.min, _uncapped_rule(text, start)
+    for end in ends:  # one walk over the rule for all of them
+        while stop <= end and stop != date.max:
+            found = next(occurrences, None)
+            stop = found.date() if found is not None else date.max
+        total += work(stop)
+    return total
 
 
 def _screen(calendar: icalendar.Calendar, window_end: date) -> set[tuple[str, ...]]:
     """Refuse shapes whose expansion cost is unbounded, by inspection only, before the expansion library runs: with
-    FREQ at least daily and at most one value per time-of-day part, a rule yields at most a few dozen instances in a
-    widened 31-day window (spec 080 rev. 4.5 D62 B). One object holds one series: one UID (one per CalDAV resource,
+    FREQ at least daily and at most 24 times of day, a rule yields at most a few hundred instances in a widened 31-day
+    window (spec 080 rev. 4.5 D62 B). One object holds one series: one UID (one per CalDAV resource,
     RFC 4791 §4.1) and at most one component with an RRULE (the master; overrides never carry one). Returns the
     approved rules (canonical_rule of the exact text the expansion library hands to dateutil) for the runtime guard."""
     approved: set[tuple[str, ...]] = set()
@@ -719,6 +819,8 @@ def _screen(calendar: icalendar.Calendar, window_end: date) -> set[tuple[str, ..
         raise ObjectSkippedError("too_many_dates")
     if len({str(c.get("UID", "")) for c in components}) > 1 or sum("RRULE" in c for c in components) > 1:
         raise ObjectSkippedError("rule_refused")
+    shift = _query_shift(components)
+    master: tuple[icalendar.vRecur, str, date] | None = None
     for component in components:
         rules = _values(component.get("RRULE"))
         if len(rules) > 1 or "EXRULE" in component:
@@ -740,18 +842,26 @@ def _screen(calendar: icalendar.Calendar, window_end: date) -> set[tuple[str, ..
             if set(names) & _PARTS_NOT_ALLOWED[next(iter(frequencies))]:
                 raise ObjectSkippedError("rule_refused")
             parts = cast(dict[str, object], rule)
-            if any(len(_values(parts.get(part))) > 1 for part in _TIME_OF_DAY_PARTS):
+            hours, minutes, seconds = (len(_values(parts.get(part))) for part in ("BYHOUR", "BYMINUTE", "BYSECOND"))
+            if seconds > 1 or (minutes > 1 and max(1, hours) * minutes > MAX_TIMES_PER_DAY):
+                raise ObjectSkippedError("rule_refused")
+            if any(len(_values(values)) > MAX_RULE_PART_VALUES for values in parts.values()):
                 raise ObjectSkippedError("rule_refused")
             if "DTSTART" in component:
-                begin = cast(date, component.decoded("DTSTART"))
-                first = begin.date() if isinstance(begin, datetime) else begin
+                begin = cast(date, EventAdapter(component).start)  # DTEND, if a broken object puts it before DTSTART
+                first = _day(begin)
                 # Only daily and weekly rules are held to 1900; yearly birthdays from 1604 (Apple's year-less
                 # birthdays) and old monthly series stay cheap and are bounded by the estimate below.
                 if frequencies & _EARLY_START_FREQUENCIES and first < EARLIEST_START:
                     raise ObjectSkippedError("start_out_of_range")
-                if iteration_bound(rule, first, window_end) > MAX_ITERATED_OCCURRENCES:
+                if iteration_bound(rule, first, window_end + shift) > MAX_ITERATED_OCCURRENCES:
                     raise ObjectSkippedError("rule_refused")
+                if not _can_match(received, begin):
+                    raise ObjectSkippedError("rule_refused", remember=True)
+                master = (rule, received, begin)
             approved.add(canonical_rule(received))
+    if _repeated_iterations(components, master, shift) > MAX_REPEATED_ITERATIONS:
+        raise ObjectSkippedError("rule_refused")
     return approved
 
 
@@ -823,7 +933,7 @@ def _expand_object(
     try:  # lock outside, hook inside
         found = _isolated(lambda: _with_cpu_deadline(work, cpu_seconds, cpu_clock), approved)
     except _ExpansionTooSlow:
-        raise ObjectSkippedError("expansion_too_slow") from None
+        raise ObjectSkippedError("expansion_too_slow", remember=True) from None
     except RuleNotApprovedError:
         raise ObjectSkippedError("rule_refused") from None
     found.sort(key=lambda event: event.sort_key)
@@ -1187,8 +1297,8 @@ class CalDavCalendarSource:
                 stopped = stopped or "time_budget"
                 break
             digest = hashlib.sha256(ics).hexdigest()
-            if digest in self._slow_objects:
-                self._skipped(outcome="expansion_too_slow")
+            if (known := self._slow_objects.reason(digest)) is not None:
+                self._skipped(outcome=known)
                 skipped += 1
                 continue
             try:  # one broken or refused calendar object never fails the account (spec 080 §10.2)
@@ -1204,8 +1314,8 @@ class CalDavCalendarSource:
                     cpu_clock=self._cpu_clock,
                 )
             except ObjectSkippedError as exc:
-                if exc.reason == "expansion_too_slow":
-                    self._slow_objects.add(digest)
+                if exc.remember:
+                    self._slow_objects.add(digest, exc.reason)
                 self._skipped(outcome=exc.reason)
                 skipped += 1
                 continue

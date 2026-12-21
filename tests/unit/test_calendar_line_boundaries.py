@@ -159,6 +159,10 @@ def test_the_guard_refuses_an_event_rule_the_screen_did_not_approve(monkeypatch:
         ("FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU FREQ=SECONDLY", False, False),  # dateutil would read two rules
         ("FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\n", False, True),  # dateutil splits on whitespace: one rule
         ("RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU", False, True),
+        ("FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU;COUNT=-1", False, True),  # the library drops a negative COUNT
+        ("FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU;COUNT=0", False, False),  # COUNT=0 is kept, so it must be approved
+        ("FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU", False, False),  # two approved rules
+        ("FREQ=YEARLY;BYMONTH=10;\tBYDAY=-1SU", False, False),  # split by whitespace: dateutil would read two parts
         ("FREQ=SECONDLY", False, False),
         ("DTSTART:16010101T030000\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU", True, True),
         ("DTSTART:16010101T030000\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\nRRULE:FREQ=SECONDLY", True, False),
@@ -175,6 +179,12 @@ def test_the_guard_reads_rule_text_as_dateutil_does(text: str, multi_line: bool,
     else:
         with pytest.raises(caldav.RuleNotApprovedError):
             caldav.check_rule_text(text, approved, multi_line=multi_line)
+
+
+def test_the_guard_error_passes_every_library_handler() -> None:
+    # icalendar retries on ValueError when it builds a zone; no `except Exception` may swallow the refusal either.
+    assert issubclass(caldav.RuleNotApprovedError, BaseException)
+    assert not issubclass(caldav.RuleNotApprovedError, Exception)
 
 
 def test_the_until_value_the_library_reformats_is_accepted() -> None:

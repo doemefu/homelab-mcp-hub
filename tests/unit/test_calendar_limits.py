@@ -126,6 +126,12 @@ def expander_calls(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     return calls
 
 
+@pytest.fixture
+def match_probe_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lets rules that never match through the screen: the CPU deadline is the backstop behind it."""
+    monkeypatch.setattr(caldav, "_can_match", lambda text, start: True)
+
+
 def skipped(caplog: pytest.LogCaptureFixture) -> list[dict[str, object]]:
     lines = [r.fields for r in caplog.records if r.getMessage() == "calendar_object_skipped"]  # type: ignore[attr-defined]
     assert all(set(f) <= allowed_fields("calendar_object_skipped") for f in lines)
@@ -178,6 +184,7 @@ def test_refused_object_does_not_affect_the_others(caplog: pytest.LogCaptureFixt
 # --- CPU deadline per object (D62 §1a) -----------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("match_probe_off")
 @pytest.mark.parametrize("rule", NO_MATCH)
 def test_no_match_rules_stop_at_the_cpu_deadline(rule: str) -> None:
     # On a laptop these rules end on their own after 0.6-3.2 s (dateutil stops at year 9999); on a node several times
@@ -193,6 +200,7 @@ def test_the_default_cpu_deadline_is_4_seconds() -> None:
     assert OBJECT_CPU_SECONDS == 4.0
 
 
+@pytest.mark.usefixtures("match_probe_off")
 def test_a_real_no_match_rule_stops_within_the_cpu_deadline() -> None:
     started = time.monotonic()
     with pytest.raises(ObjectSkippedError) as caught:
@@ -242,6 +250,7 @@ def test_trace_state_is_restored_on_every_path(raw: bytes, outcome: str) -> None
     assert seen == [outcome, _previous_tracer]
 
 
+@pytest.mark.usefixtures("match_probe_off")
 def test_the_hook_is_thread_local() -> None:
     main_trace = sys.gettrace()
     other: list[object] = []
@@ -331,6 +340,7 @@ def test_normal_fixtures_are_unaffected() -> None:
 # --- negative cache --------------------------------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("match_probe_off")
 def test_slow_objects_are_remembered_by_digest(expander_calls: list[int], caplog: pytest.LogCaptureFixture) -> None:
     cache = SlowObjectCache()
     slow = obj("RRULE:FREQ=DAILY;BYSETPOS=2", uid="slow@example.test")
@@ -457,17 +467,32 @@ def test_raw_prescreen_boundaries_are_allowed(parser_calls: list[int]) -> None:
 @pytest.mark.parametrize(
     "rule",
     [
-        "FREQ=DAILY;BYMINUTE=0,30",
+        "FREQ=DAILY;BYMINUTE=" + ",".join(map(str, range(25))),
+        "FREQ=WEEKLY;BYHOUR=" + ",".join(map(str, range(13))) + ";BYMINUTE=0,30",
         "FREQ=DAILY;BYSECOND=0,1",
         "FREQ=DAILY;BYHOUR=" + ",".join(map(str, range(24))) + ";BYMINUTE=" + ",".join(map(str, range(60))),
     ],
-    ids=["two-minutes", "two-seconds", "review-19-shape"],
+    ids=["25-minutes", "13-hours-two-minutes", "two-seconds", "review-19-shape"],
 )
 def test_time_of_day_lists_are_refused(rule: str, expander_calls: list[int]) -> None:
     with pytest.raises(ObjectSkippedError) as caught:
         run(obj(f"RRULE:{rule}"))
     assert caught.value.reason == "rule_refused"
     assert expander_calls == []
+
+
+def test_minute_lists_are_allowed_up_to_24_times_a_day() -> None:
+    events = run(obj("RRULE:FREQ=DAILY;BYHOUR=9,14;BYMINUTE=0,30", start="20261020T090000Z"))
+    assert [e.sort_key.strftime("%d %H:%M") for e in events[:5]] == [
+        "20 09:00",
+        "20 09:30",
+        "20 14:00",
+        "20 14:30",
+        "21 09:00",
+    ]
+    assert len(events) == 4 * 28
+    hours = ",".join(map(str, range(12)))
+    assert len(run(obj(f"RRULE:FREQ=DAILY;BYHOUR={hours};BYMINUTE=0,30", start="20261020T000000Z"))) > 24 * 27
 
 
 def test_rules_are_screened_on_every_component_including_overrides(expander_calls: list[int]) -> None:
