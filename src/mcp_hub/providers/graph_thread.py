@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from typing import Final, Literal
 
 from mcp_hub.ids import GRAPH_ID
-from mcp_hub.providers.base import BodySource
+from mcp_hub.providers.base import MAX_TEXT_PART_BYTES, BodySource
 from mcp_hub.sanitize import html_to_text
 
 THREAD_LIST_TOP: Final = 51
@@ -26,19 +26,38 @@ def thread_list_params(conversation_id: str, *, select: str, expand: str, unique
     }
 
 
+def _cut_html(html: str) -> tuple[str, bool]:
+    """Raw HTML cut to MAX_TEXT_PART_BYTES of UTF-8 at a character boundary, and whether it was cut (§5.4, #116).
+
+    Lone surrogates are kept for `html_to_text`, which replaces them: dropped here, they would join their neighbours,
+    and `</d` + surrogate + `iv>` could end a hidden region."""
+    # Every character takes at least one byte, so nothing beyond this prefix can be kept.
+    prefix = html[:MAX_TEXT_PART_BYTES]
+    encoded = prefix.encode("utf-8", "surrogatepass")
+    if len(encoded) <= MAX_TEXT_PART_BYTES:
+        return prefix, len(html) > MAX_TEXT_PART_BYTES
+    end = MAX_TEXT_PART_BYTES
+    while encoded[end] & 0xC0 == 0x80:  # a continuation byte: step back to the start of the character
+        end -= 1
+    return encoded[:end].decode("utf-8", "surrogatepass"), True
+
+
 def body_text(raw: Mapping[str, object], field: Literal["uniqueBody", "body"]) -> tuple[str, BodySource, bool] | None:
-    """Text of a Graph body object as (text, source, cut); None unless the field is an object with str content."""
+    """Text of a Graph body object as (text, source, cut); None unless the field is an object with str content.
+
+    `cut` when the 256 KiB cap of raw HTML or the 64 KiB cap of the text applied."""
     value = raw.get(field)
     content = value.get("content") if isinstance(value, dict) else None
     if not isinstance(content, str):
         return None
     kind = value.get("contentType") if isinstance(value, dict) else None
     is_html = isinstance(kind, str) and kind.lower() == "html"
-    text = html_to_text(content) if is_html else content
+    html, raw_cut = _cut_html(content) if is_html else ("", False)
+    text = html_to_text(html) if is_html else content
     source: BodySource = "text/html-converted" if is_html else "text/plain"
     # Every character takes at least one byte, so the first 64 KiB of the encoding lie within the first 65,536
     # characters: only that prefix is encoded (#56), with the same result as encoding the whole text.
     head = text[:UNIQUE_BODY_BYTES].encode("utf-8", "surrogatepass")
     if len(text) <= UNIQUE_BODY_BYTES and len(head) <= UNIQUE_BODY_BYTES:
-        return text, source, False
+        return text, source, raw_cut
     return head[:UNIQUE_BODY_BYTES].decode("utf-8", "ignore"), source, True
