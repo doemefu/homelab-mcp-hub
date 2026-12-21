@@ -29,7 +29,9 @@ def best_time[T: (str, bytes)](call: Callable[[T], object], text: T, repeat: int
     return best
 
 
-def scaling[T: (str, bytes)](call: Callable[[T], object], build: Callable[[int], T], size: int) -> tuple[float, float]:
+def scaling[T: (str, bytes)](
+    call: Callable[[T], object], build: Callable[[int], T], size: int, max_ratio: float = MAX_RATIO
+) -> tuple[float, float]:
     """Best times on `build(size)` and `build(4 * size)`, both with the same repeat count. The measurement is repeated
     (up to ATTEMPTS times) until it is within the bound; the one with the lowest ratio is returned."""
     small, large = build(size), build(4 * size)
@@ -40,25 +42,25 @@ def scaling[T: (str, bytes)](call: Callable[[T], object], build: Callable[[int],
         measured = (best_time(call, small, repeat), best_time(call, large, repeat))
         if best is None or measured[1] * best[0] < best[1] * measured[0]:
             best = measured
-        if scales_linearly(*best):
+        if scales_linearly(*best, max_ratio):
             break
     assert best is not None
     return best
 
 
-def scales_linearly(small: float, large: float) -> bool:
-    return large <= MAX_RATIO * small
+def scales_linearly(small: float, large: float, max_ratio: float = MAX_RATIO) -> bool:
+    return large <= max_ratio * small
 
 
 def nonlinear[T: (str, bytes)](
-    call: Callable[[T], object], build: Callable[[int], T], size: int
+    call: Callable[[T], object], build: Callable[[int], T], size: int, max_ratio: float = MAX_RATIO
 ) -> tuple[float, float] | None:
     """The `scaling` times when `call` does not scale linearly, else None; for hundreds of cheap cases. A quick check
     (single calls, best of SCREEN_RUNS) passes a case that is within the bound or takes under MIN_SAMPLE_SECONDS on the
     large input; only a case outside it pays for the full measurement with its retries (#99)."""
     small, large = build(size), build(4 * size)
     slow = best_time(call, large, 1, runs=SCREEN_RUNS)
-    if slow <= MIN_SAMPLE_SECONDS or scales_linearly(best_time(call, small, 1, runs=SCREEN_RUNS), slow):
+    if slow <= MIN_SAMPLE_SECONDS or scales_linearly(best_time(call, small, 1, runs=SCREEN_RUNS), slow, max_ratio):
         return None
-    measured = scaling(call, build, size)
-    return None if scales_linearly(*measured) else measured
+    measured = scaling(call, build, size, max_ratio)
+    return None if scales_linearly(*measured, max_ratio) else measured

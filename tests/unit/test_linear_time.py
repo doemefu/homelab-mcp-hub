@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterator
 import pytest
 
 from tests.support import linear_time
-from tests.support.linear_time import ATTEMPTS, nonlinear
+from tests.support.linear_time import ATTEMPTS, MAX_RATIO, nonlinear
 
 LINEAR = (0.010, 0.040)  # small, large
 QUADRATIC = (0.010, 0.160)
@@ -32,8 +32,8 @@ def scripted(monkeypatch: pytest.MonkeyPatch, screen: tuple[float, float], *full
     return log
 
 
-def check() -> tuple[float, float] | None:
-    return nonlinear(len, lambda size: "x" * size, 1)
+def check(max_ratio: float = MAX_RATIO) -> tuple[float, float] | None:
+    return nonlinear(len, lambda size: "x" * size, 1, max_ratio)
 
 
 def test_a_case_within_the_bound_costs_no_full_measurement(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -58,4 +58,14 @@ def test_noise_is_retried(monkeypatch: pytest.MonkeyPatch, noisy: int) -> None:
 def test_a_quadratic_case_fails_every_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
     log = scripted(monkeypatch, QUADRATIC, *[QUADRATIC] * ATTEMPTS)
     assert check() == QUADRATIC
+    assert log.count("full") == ATTEMPTS
+
+
+def test_the_bound_of_the_caller_decides_in_the_screen_and_in_every_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
+    between = (0.010, 0.070)  # 7x for a 4x input
+    log = scripted(monkeypatch, between)
+    assert check() is None  # the default 8x
+    assert "full" not in log
+    log = scripted(monkeypatch, between, *[between] * ATTEMPTS)
+    assert check(max_ratio=6.25) == between
     assert log.count("full") == ATTEMPTS

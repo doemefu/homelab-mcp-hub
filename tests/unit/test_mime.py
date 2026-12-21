@@ -155,6 +155,7 @@ def test_escape_codecs_do_not_interpret_backslashes() -> None:
 
 
 _SIZE = 32 * 1024  # measured against 4x this size, 128 KiB (Q-f)
+_MAX_RATIO = 6.25  # 2.5x per doubling of the input
 _HOSTILE: dict[str, Callable[[int], bytes]] = {
     "ascii": lambda n: b"a" * n,
     "hyphens": lambda n: b"-" * n,
@@ -173,7 +174,7 @@ _HOSTILE: dict[str, Callable[[int], bytes]] = {
 
 
 def _assert_linear(charset: str, payload: str, size: int = _SIZE) -> None:
-    slow = nonlinear(lambda raw: safe_decode(raw, charset), _HOSTILE[payload], size)
+    slow = nonlinear(lambda raw: safe_decode(raw, charset), _HOSTILE[payload], size, max_ratio=_MAX_RATIO)
     assert slow is None, f"{charset}/{payload}: {slow}"
 
 

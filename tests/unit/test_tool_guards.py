@@ -1,5 +1,6 @@
-"""The tool-wide guard (spec 080 §5.1, §9.7; #73): a hub bug in any tool answers with the fixed error body and logs only
-the exception's class name. `get_message_status` and `get_thread` have the same test next to their own fixtures."""
+"""The tool-wide guard (spec 080 §5.1, §9.7; #73): a hub bug in any tool that calls a provider answers with the
+fixed error body and logs only the exception's class name. `get_message_status` and `get_thread` have the same test next
+to their own fixtures; `list_accounts` calls no provider and is not covered."""
 
 import json
 import logging
