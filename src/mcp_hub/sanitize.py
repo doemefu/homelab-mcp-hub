@@ -51,17 +51,25 @@ _HIDE_REST: Final = frozenset({"plaintext", "select", "svg", "math"})
 _FOREIGN: Final = frozenset({"svg", "math"})  # these honour a self-closing slash: <svg/> is empty
 # Scope boundaries: a browser ignores an end tag of the region's element while one of these is open inside it.
 _SCOPE_BOUNDARIES: Final = frozenset({"table", "object", "applet", "marquee", "template", "button"})
-# Formatting elements: their end tag runs the adoption agency algorithm across these blocks, so the text after it
-# stays in a (hidden) clone; inside such a region the blocks count as boundaries too.
-_FORMATTING: Final = frozenset(
-    {"a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u"}
-)
-_FORMATTING_BOUNDARIES: Final = _SCOPE_BOUNDARIES | frozenset(
+# An ordinary, unknown or formatting element (span, label, x-foo, b): a browser also ignores its end tag while one
+# of these blocks is open inside it (#13). For a formatting element that holds from 8 nested blocks on; with fewer
+# the browser shows the text after the end tag and the hub hides it.
+_BLOCK_BOUNDARIES: Final = _SCOPE_BOUNDARIES | frozenset(
     {
-        "address", "article", "aside", "blockquote", "center", "div", "dl", "fieldset", "footer", "form", "h1", "h2",
-        "h3", "h4", "h5", "h6", "header", "li", "main", "nav", "ol", "p", "pre", "section", "ul",
+        "address", "article", "aside", "blockquote", "center", "dd", "details", "dir", "div", "dl", "dt", "fieldset",
+        "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "li",
+        "listing", "main", "menu", "nav", "ol", "p", "pre", "search", "section", "summary", "ul",
     }
 )  # fmt: skip
+# Elements whose end tag closes the blocks open inside them: only the scope boundaries count. All others are treated
+# as ordinary, so an element missing here can only hide too much.
+_SCOPE_RULE: Final = (
+    _BLOCK_BOUNDARIES
+    | _DROPPED_ELEMENTS
+    | _RAW_TEXT
+    | _HIDE_REST
+    | frozenset({"body", "html", "caption", "colgroup", "tbody", "td", "tfoot", "th", "thead", "tr", "dialog"})
+)
 # Elements allowed in head; any other start tag ends a head region and starts the body, as in a browser.
 _HEAD_CONTENT: Final = frozenset({"title", "meta", "link", "style", "script", "base", "noscript", "template"})
 _BLOCK_ELEMENTS: Final = frozenset(
@@ -171,18 +179,22 @@ class _TextExtractor(HTMLParser):
     a region, a raw-text element (title, textarea, iframe, ...) suspends counting up to its own end tag, as a
     browser reads it as text, and an element with other parsing rules (plaintext, select, svg, math) hides the rest
     of the document; a self-closing svg or math is empty. While a scope boundary (table, object, applet, marquee,
-    template, button; for a formatting element such as b or a also block elements such as div or p) is open inside
-    the region, the region's end tag is not in scope and is ignored, as in a browser. A head region ends at body or
-    at the first element not allowed in head. Script data with "<!--" and a later "<script" hides the rest.
+    template, button; for an inline or unknown element such as span, b or x-foo also block elements such as div or p)
+    is open inside the region, the region's end tag is not in scope and is ignored, as in a browser. A head region
+    ends at body or at the first element not allowed in head. Script data with "<!--" and a later "<script" hides the
+    rest.
 
     Known limits: hidden-content removal is best effort and errs towards hiding. It recognises the hidden attribute
     and inline display:none / visibility:hidden only, not CSS classes or style sheets, zero-size or same-colour text
-    or off-screen positioning, and it does not reproduce every HTML5 tree-construction rule. Mail content reaches
-    the model marked as untrusted regardless.
+    or off-screen positioning, and it does not reproduce every HTML5 tree-construction rule: a misnested end tag
+    that a browser ignores can still clear a boundary (`</div>` inside a table, `</b>` after a nested `<b>` in a
+    div) and end a region early. Mail content reaches the model marked as untrusted regardless.
 
     Accepted over-hiding: a hiding element that relies on an implied end tag (`<p hidden>` followed by another
     `<p>` without `</p>`, likewise li, td, tr) hides everything up to its balancing explicit end tag or the end
-    of the document."""
+    of the document. So does a hidden inline element that contains a block without its end tag
+    (`<span hidden><p>a<p>b</p></span>`, likewise li, dt, dd), and a formatting element closed across an open
+    block."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -231,7 +243,7 @@ class _TextExtractor(HTMLParser):
             self._region, self._depth = tag, 1
 
     def _start_in_region(self, tag: str) -> None:
-        boundaries = _FORMATTING_BOUNDARIES if self._region in _FORMATTING else _SCOPE_BOUNDARIES
+        boundaries = _SCOPE_BOUNDARIES if self._region in _SCOPE_RULE else _BLOCK_BOUNDARIES
         if tag == self._region and not self._bound_total:
             self._depth += 1
         elif tag in boundaries:

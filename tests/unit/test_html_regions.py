@@ -60,11 +60,17 @@ CORPUS = [
     ("<p hidden><button></p>SECRET</button>", "SECRET", None),
     # A table closed inside the region does not keep it open: the browser closes the div at its end tag.
     ("<div hidden><table><tr><td>x</td></tr></table></div>after", "x", "after"),
-    # N-R8b: the end tag of a formatting element runs the adoption agency algorithm; the text after it lands in a
-    # hidden clone of the element, so it stays hidden.
+    # N-R8b: a table bounds the scope of </font>, so a browser hides SECRET.
+    ("<font style='visibility:hidden'><table><tr><td><div>x</font>SECRET", "SECRET", None),
+    # The end tag of a formatting element runs the adoption agency algorithm across open blocks. A browser shows the
+    # text after it, unless 8 or more blocks are nested (then it stays in a hidden clone); over-hidden by design.
     ("<b hidden><div>x</b>SECRET</div>", "SECRET", None),
     ("<a style='display:none'><p>x</a>SECRET</p>", "SECRET", None),
-    ("<font style='visibility:hidden'><table><tr><td><div>x</font>SECRET", "SECRET", None),
+    ("<b hidden><figure></b>SECRET</figure>", "SECRET", None),
+    ("<b hidden><dd></b>SECRET</dd>", "SECRET", None),
+    # A browser hides these: 8 nested blocks, and an inner b that is opened again in the second p.
+    ("<b hidden>" + "<div>" * 8 + "x</b>SECRET", "SECRET", None),
+    ("<b hidden><p><b>x<p>y</p></b>SECRET", "SECRET", None),
     # A formatting element without blocks inside closes normally.
     ("<b hidden>x</b>after", "x", "after"),
     # N-R8c: script data in the double-escaped state: the first </script> does not end the script.
@@ -84,6 +90,23 @@ CORPUS = [
     ("<p>a</p><img src=x style='display:none'><p>after</p>", None, "after"),
     ("<p>a</p><img src=x hidden><p>after</p>", None, "after"),
     ("<p>a</p><img src=x hidden/><p>after</p>", None, "after"),
+    # #13: the end tag of any other element is ignored while a table or button is open, whatever closed the p.
+    ("<span hidden><p><button><div></span>SECRET", "SECRET", None),
+    ("<span hidden><p>a<table></span>SECRET", "SECRET", None),
+    ("<span hidden><p><table></p></span>SECRET", "SECRET", None),
+    # Elements closed by the scope rule: an open block does not keep them open.
+    ("<div hidden><p>x</div>after", "x", "after"),
+    ("<dialog hidden><div>x</dialog>after", "x", "after"),
+    ("<td hidden><div>x</td>after", "x", "after"),
+    # dialog is not a special element: it does not keep a hidden span open.
+    ("<span hidden><dialog>x</span>after", "x", "after"),
+    # Common hidden preheaders.
+    ("<div style='display:none'><p>PRE<p>HEADER</div>after", "HEADER", "after"),
+    ("<span style='display:none'>PREHEADER&zwnj;&nbsp;</span>after", "PREHEADER", "after"),
+    ("<span hidden><p>PRE</p><table><tr><td>HEADER</td></tr></table></span>after", "HEADER", "after"),
+    # A template inside head is a scope boundary: its content does not start the body.
+    ("<head><template><p>SECRET</p></template></head><p>after", "SECRET", "after"),
+    ("<head><template><p>SECRET</p></template><p>after", "SECRET", "after"),
     # An ordinary HTML mail: the title inside head stays hidden and the body is shown.
     ("<html><head><title>T</title><style>p{}</style></head><body><p>Hello</p></body></html>", "T", "Hello"),
 ]
@@ -106,12 +129,36 @@ def test_implied_end_tag_over_hides_by_design() -> None:
     assert "after" not in text
 
 
-NAMES = ["div", "span", "p", "td", "tr", "li", "b", "a", "font", "table", "ul", "button", "object"]
+# Every block that keeps a hidden inline or unknown element open: a browser ignores </span> while one is open (#13).
+BLOCKS = {
+    "address", "article", "aside", "blockquote", "center", "dd", "details", "dir", "div", "dl", "dt", "fieldset",
+    "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "li", "listing",
+    "main", "menu", "nav", "ol", "p", "pre", "search", "section", "summary", "ul",
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("block", sorted(BLOCKS))
+@pytest.mark.parametrize("inline", ["span", "label", "sub", "sup", "x-foo"])
+def test_a_block_keeps_a_hidden_inline_element_open(inline: str, block: str) -> None:
+    assert html_to_text(f"<{inline} hidden><{block}></{inline}>SECRET</{block}>").strip() == ""
+    text = html_to_text(f"<{inline} hidden><{block}>x</{block}></{inline}>after")
+    assert text.strip() == "after"
+
+
+@pytest.mark.parametrize("content", ["<p>a<p>b</p>", "<div><p>a</div>", "<ul><li>a<li>b</ul>", "<dl><dt>a<dd>b</dl>"])
+def test_omitted_end_tags_in_a_hidden_inline_element_over_hide_by_design(content: str) -> None:
+    """A browser closes these blocks itself and shows the text after </span>; the rule waits for their end tags."""
+    assert "after" not in html_to_text(f"<span hidden>{content}</span>after")
+
+
+NAMES = [
+    "div", "span", "p", "td", "tr", "li", "b", "a", "font", "table", "ul", "button", "object", "label", "x-foo",
+    "figure", "dd", "form",
+]  # fmt: skip
 RAW_TEXT = ["textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript"]
 HIDE_REST = ["plaintext", "select", "svg", "math"]
 SCOPE = {"table", "object", "applet", "marquee", "template", "button"}
-FORMATTING = {"a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u"}
-BLOCKS = {"div", "p", "li", "ul", "ol", "table", "h1", "pre", "blockquote", "section", "center", "form", "dl"}
+INLINE = {"a", "b", "font", "span", "label", "x-foo"}  # of NAMES: formatting, ordinary and unknown elements
 DROPPED = {"script", "style", "head", "template", "noscript", "svg", "iframe", "object"}
 HIDING_ATTRS = [" hidden", " style='display:none'", " style='VISIBILITY : hidden'", " HIDDEN"]
 SCRIPT_DATA = ["x", "<!-- y //-->", "<!--<script>", "<!--<SCRIPT>z", "<!-- a --><script"]
@@ -143,7 +190,7 @@ class Rule:
             return
         if self.raw is not None:
             return
-        boundaries = SCOPE | BLOCKS if self.region in FORMATTING else SCOPE
+        boundaries = SCOPE | BLOCKS if self.region in INLINE else SCOPE
         if name == self.region and not sum(self.bounds.values()):
             self.depth += 1
         elif name in boundaries:
