@@ -108,6 +108,21 @@ CORPUS = [
     # </form> closes only the form: an open block stays inside the hidden form.
     ("<form hidden><div></form>SECRET</div>", "SECRET", None),
     ("<form hidden><div>x</div></form>after", "x", "after"),
+    # </form> does not close an element opened inside the form: the next </span> closes that one, not the hidden one.
+    ("<span hidden><form><span></form></span>SECRET", "SECRET", None),
+    ("<label hidden><form><label></form></label>SECRET", "SECRET", None),
+    ("<x-foo hidden><form><x-foo></form></x-foo>SECRET", "SECRET", None),
+    ("<span hidden><form><span></form></span></span>after", None, "after"),
+    ("<span hidden><form><span>x</span></form></span>after", "x", "after"),
+    ("<span hidden><span><form></span></form></span>SECRET", "SECRET", None),
+    ("<span hidden><form><span><div></span></div></form></span>SECRET", "SECRET", None),
+    ("<span hidden><form><span><div></form></div></span>SECRET", "SECRET", None),
+    # Any other block does close it.
+    ("<span hidden><div><span></div></span>after", None, "after"),
+    ("<label hidden><section><label></section></label>after", None, "after"),
+    ("<x-foo hidden><div><x-foo></div></x-foo>after", None, "after"),
+    ("<span hidden><form><div><span></div></form></span>after", None, "after"),
+    ("<span hidden><div><form><span></form></div></span>after", None, "after"),
     # A browser keeps body and html open to the end of the document, whatever follows their end tags.
     ("<body hidden><p>x</p></body>SECRET", "SECRET", None),
     ("<body style='display:none'>x</body></html><p>SECRET</p>", "SECRET", None),
@@ -190,6 +205,7 @@ class Rule:
     def __init__(self) -> None:
         self.region: str | None = None
         self.depth = 0
+        self.inner = 0  # same-name elements opened inside open boundaries that will not close them
         self.bounds: dict[str, int] = {}
         self.raw: str | None = None
         self.to_end = False
@@ -209,8 +225,11 @@ class Rule:
         boundaries = SCOPE | BLOCKS if self.region in BLOCK_BOUND else SCOPE
         if self.region == "li":
             boundaries = SCOPE | {"ul", "ol"}
-        if name == self.region and not sum(self.bounds.values()):
+        opened = {boundary for boundary, count in self.bounds.items() if count}
+        if name == self.region and not opened:
             self.depth += 1
+        elif name == self.region and opened == {"form"}:
+            self.inner += 1
         elif name in boundaries:
             self.bounds[name] = self.bounds.get(name, 0) + 1
         elif name in RAW_TEXT:
@@ -227,12 +246,19 @@ class Rule:
             return
         if self.bounds.get(name):
             self.bounds[name] -= 1
+            if not sum(self.bounds.values()):
+                self.depth, self.inner = self.depth + self.inner, 0
             return
-        if name != self.region or sum(self.bounds.values()):
+        if name != self.region:
+            return
+        opened = {boundary for boundary, count in self.bounds.items() if count}
+        if opened:
+            if opened == {"form"} and self.inner:
+                self.inner -= 1
             return
         self.depth -= 1
         if not self.depth:
-            self.region, self.bounds = None, {}
+            self.region, self.bounds, self.inner = None, {}, 0
 
     def script(self, data: str) -> None:
         lowered = data.lower()

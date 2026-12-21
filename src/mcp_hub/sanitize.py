@@ -183,7 +183,8 @@ class _TextExtractor(HTMLParser):
     of the document; a self-closing svg or math is empty. While a scope boundary (table, object, applet, marquee,
     template, button; for li also ol and ul; for form and any inline or unknown element such as span, b or x-foo
     also block elements such as div or p) is open inside the region, the region's end tag is not in scope and is
-    ignored, as in a browser. A hidden body or html hides the rest of the document. A head region ends at body or
+    ignored, as in a browser. An element of the region's name opened inside a form outlives </form>, so it counts.
+    A hidden body or html hides the rest of the document. A head region ends at body or
     at the first element not allowed in head. Script data with "<!--" and a later "<script" hides the rest.
 
     Known limits: hidden-content removal is best effort and errs towards hiding. It recognises the hidden attribute
@@ -205,6 +206,7 @@ class _TextExtractor(HTMLParser):
         self._depth = 0  # open elements of that name inside the region
         self._bounds: dict[str, int] = {}  # open scope boundaries inside the region, per tag (fixed tag set)
         self._bound_total = 0
+        self._inner = 0  # elements of that name opened inside a form that is still open: </form> does not close them
         self._raw: str | None = None  # raw-text element inside the region: everything up to its end tag is ignored
         self._in_script = False  # the parser delivers script data
         self._script_comment = False  # that script data has opened "<!--"
@@ -214,7 +216,7 @@ class _TextExtractor(HTMLParser):
         return self._region is None and not self._hide_rest
 
     def _close_region(self) -> None:
-        self._region, self._depth, self._bounds, self._bound_total = None, 0, {}, 0
+        self._region, self._depth, self._bounds, self._bound_total, self._inner = None, 0, {}, 0, 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self._start(tag, attrs, self_closing=False)
@@ -247,6 +249,9 @@ class _TextExtractor(HTMLParser):
             else:
                 self._region, self._depth = tag, 1
 
+    def _only_forms_open(self) -> bool:
+        return self._bound_total == self._bounds.get("form", 0)
+
     def _start_in_region(self, tag: str) -> None:
         if self._region == "li":
             boundaries = _LIST_ITEM_BOUNDARIES
@@ -254,6 +259,8 @@ class _TextExtractor(HTMLParser):
             boundaries = _SCOPE_BOUNDARIES if self._region in _SCOPE_RULE else _BLOCK_BOUNDARIES
         if tag == self._region and not self._bound_total:
             self._depth += 1
+        elif tag == self._region and self._only_forms_open():
+            self._inner += 1
         elif tag in boundaries:
             self._bounds[tag] = self._bounds.get(tag, 0) + 1
             self._bound_total += 1
@@ -273,8 +280,14 @@ class _TextExtractor(HTMLParser):
             if self._bounds.get(tag):
                 self._bounds[tag] -= 1
                 self._bound_total -= 1
+                if not self._bound_total:
+                    self._depth, self._inner = self._depth + self._inner, 0
                 return
-            if tag != self._region or self._bound_total:  # not in scope while a boundary is open
+            if tag != self._region:
+                return
+            if self._bound_total:  # the region's own element is not in scope while a boundary is open
+                if self._inner and self._only_forms_open():
+                    self._inner -= 1
                 return
             self._depth -= 1
             if self._depth:
