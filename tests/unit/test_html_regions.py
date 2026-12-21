@@ -105,6 +105,16 @@ CORPUS = [
     ("<li hidden><ol></li>SECRET", "SECRET", None),
     ("<li hidden><ul><li>x</ul>SECRET</li>after", "SECRET", "after"),
     ("<li hidden><div>x</li>after", "x", "after"),
+    # </form> closes only the form: an open block stays inside the hidden form.
+    ("<form hidden><div></form>SECRET</div>", "SECRET", None),
+    ("<form hidden><div>x</div></form>after", "x", "after"),
+    # A browser keeps body and html open to the end of the document, whatever follows their end tags.
+    ("<body hidden><p>x</p></body>SECRET", "SECRET", None),
+    ("<body style='display:none'>x</body></html><p>SECRET</p>", "SECRET", None),
+    ("<html hidden><head></head><body>x</body></html>SECRET", "SECRET", None),
+    # Other styles on body are not recognised as hiding (known limit); text after a visible body stays visible.
+    ("<body style='font-size:0'><p>shown</p></body>after", None, "shown"),
+    ("<body><p>shown</p></body></html>after", None, "after"),
     # Common hidden preheaders.
     ("<div style='display:none'><p>PRE<p>HEADER</div>after", "HEADER", "after"),
     ("<span style='display:none'>PREHEADER&zwnj;&nbsp;</span>after", "PREHEADER", "after"),
@@ -163,7 +173,8 @@ NAMES = [
 RAW_TEXT = ["textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript"]
 HIDE_REST = ["plaintext", "select", "svg", "math"]
 SCOPE = {"table", "object", "applet", "marquee", "template", "button"}
-INLINE = {"a", "b", "font", "span", "label", "x-foo"}  # of NAMES: formatting, ordinary and unknown elements
+# Of NAMES: formatting, ordinary and unknown elements, and form.
+BLOCK_BOUND = {"a", "b", "font", "span", "label", "x-foo", "form"}
 DROPPED = {"script", "style", "head", "template", "noscript", "svg", "iframe", "object"}
 HIDING_ATTRS = [" hidden", " style='display:none'", " style='VISIBILITY : hidden'", " HIDDEN"]
 SCRIPT_DATA = ["x", "<!-- y //-->", "<!--<script>", "<!--<SCRIPT>z", "<!-- a --><script"]
@@ -195,7 +206,7 @@ class Rule:
             return
         if self.raw is not None:
             return
-        boundaries = SCOPE | BLOCKS if self.region in INLINE else SCOPE
+        boundaries = SCOPE | BLOCKS if self.region in BLOCK_BOUND else SCOPE
         if self.region == "li":
             boundaries = SCOPE | {"ul", "ol"}
         if name == self.region and not sum(self.bounds.values()):
