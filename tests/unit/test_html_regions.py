@@ -100,6 +100,11 @@ CORPUS = [
     ("<td hidden><div>x</td>after", "x", "after"),
     # dialog is not a special element: it does not keep a hidden span open.
     ("<span hidden><dialog>x</span>after", "x", "after"),
+    # An open list ends the scope of </li>, any other block does not.
+    ("<li hidden><ul></li>SECRET</ul></li>after", "SECRET", "after"),
+    ("<li hidden><ol></li>SECRET", "SECRET", None),
+    ("<li hidden><ul><li>x</ul>SECRET</li>after", "SECRET", "after"),
+    ("<li hidden><div>x</li>after", "x", "after"),
     # Common hidden preheaders.
     ("<div style='display:none'><p>PRE<p>HEADER</div>after", "HEADER", "after"),
     ("<span style='display:none'>PREHEADER&zwnj;&nbsp;</span>after", "PREHEADER", "after"),
@@ -191,6 +196,8 @@ class Rule:
         if self.raw is not None:
             return
         boundaries = SCOPE | BLOCKS if self.region in INLINE else SCOPE
+        if self.region == "li":
+            boundaries = SCOPE | {"ul", "ol"}
         if name == self.region and not sum(self.bounds.values()):
             self.depth += 1
         elif name in boundaries:

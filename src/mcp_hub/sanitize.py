@@ -61,6 +61,8 @@ _BLOCK_BOUNDARIES: Final = _SCOPE_BOUNDARIES | frozenset(
         "listing", "main", "menu", "nav", "ol", "p", "pre", "search", "section", "summary", "ul",
     }
 )  # fmt: skip
+# </li> is also not in scope while a list is open inside the item.
+_LIST_ITEM_BOUNDARIES: Final = _SCOPE_BOUNDARIES | {"ol", "ul"}
 # Elements whose end tag closes the blocks open inside them: only the scope boundaries count. All others are treated
 # as ordinary, so an element missing here can only hide too much.
 _SCOPE_RULE: Final = (
@@ -179,10 +181,10 @@ class _TextExtractor(HTMLParser):
     a region, a raw-text element (title, textarea, iframe, ...) suspends counting up to its own end tag, as a
     browser reads it as text, and an element with other parsing rules (plaintext, select, svg, math) hides the rest
     of the document; a self-closing svg or math is empty. While a scope boundary (table, object, applet, marquee,
-    template, button; for an inline or unknown element such as span, b or x-foo also block elements such as div or p)
-    is open inside the region, the region's end tag is not in scope and is ignored, as in a browser. A head region
-    ends at body or at the first element not allowed in head. Script data with "<!--" and a later "<script" hides the
-    rest.
+    template, button; for li also ol and ul; for an inline or unknown element such as span, b or x-foo also block
+    elements such as div or p) is open inside the region, the region's end tag is not in scope and is ignored, as in
+    a browser. A head region ends at body or at the first element not allowed in head. Script data with "<!--" and a
+    later "<script" hides the rest.
 
     Known limits: hidden-content removal is best effort and errs towards hiding. It recognises the hidden attribute
     and inline display:none / visibility:hidden only, not CSS classes or style sheets, zero-size or same-colour text
@@ -243,7 +245,10 @@ class _TextExtractor(HTMLParser):
             self._region, self._depth = tag, 1
 
     def _start_in_region(self, tag: str) -> None:
-        boundaries = _SCOPE_BOUNDARIES if self._region in _SCOPE_RULE else _BLOCK_BOUNDARIES
+        if self._region == "li":
+            boundaries = _LIST_ITEM_BOUNDARIES
+        else:
+            boundaries = _SCOPE_BOUNDARIES if self._region in _SCOPE_RULE else _BLOCK_BOUNDARIES
         if tag == self._region and not self._bound_total:
             self._depth += 1
         elif tag in boundaries:
