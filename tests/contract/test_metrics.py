@@ -5,12 +5,14 @@ import json
 import time
 from collections.abc import Callable
 
+import httpx2
 import pytest
 from starlette.testclient import TestClient
 
 from mcp_hub.app import MAX_REQUEST_BODY_BYTES, HubApp
 from mcp_hub.metrics import CONTENT_TYPE, REJECTION_CHECKS, TOOL_NAMES
-from tests.support.mcp import ACCEPT, MODERN, auth, body, modern
+from mcp_hub.tools.accounts import CapabilityInfo
+from tests.support.mcp import ACCEPT, HANDSHAKE, MODERN, auth, body, initialize, modern
 from tests.support.tokens import TokenFactory
 
 
@@ -133,6 +135,86 @@ def test_tool_calls_count_by_tool_and_outcome(hub: HubApp, client: TestClient, t
         series for series in after if series.startswith("mcp_hub_tool_calls_total") and after[series] != before[series]
     }
     assert changed == {ok, refused}
+
+
+def tool_call_changes(hub: HubApp, request: Callable[[], object]) -> dict[str, float]:
+    before = scrape(hub)
+    request()
+    after = scrape(hub)
+    return {
+        series: after[series] - before[series]
+        for series in after
+        if series.startswith("mcp_hub_tool_calls_total") and after[series] != before[series]
+    }
+
+
+def handshake_call(client: TestClient, token: str, params: dict[str, object]) -> httpx2.Response:
+    _, session = initialize(client, token)
+    assert session is not None
+    headers = {"Accept": ACCEPT, "Content-Type": "application/json", "MCP-Protocol-Version": HANDSHAKE}
+    headers |= {"Mcp-Session-Id": session} | auth(token)
+    client.post("/mcp", headers=headers, json={"jsonrpc": "2.0", "method": "notifications/initialized"})
+    payload = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": params}
+    return client.post("/mcp", headers=headers, json=payload)
+
+
+@pytest.mark.parametrize("version", [MODERN, HANDSHAKE])
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [("list_unread", {"limit": "abc"}), ("get_events", {}), ("list_messages", {"account": 7})],
+    ids=["wrong-type", "missing", "not-a-string"],
+)
+def test_arguments_the_sdk_refuses_count_once(
+    hub: HubApp, client: TestClient, tokens: TokenFactory, version: str, tool: str, arguments: dict[str, object]
+) -> None:
+    """The SDK refuses these before the hub's function runs (#91). This also fails when an SDK upgrade no longer routes
+    tool calls through `MCPServer.call_tool` or reports the refusal in another way."""
+    token = tokens.mint()
+    params: dict[str, object] = {"name": tool, "arguments": arguments}
+    answers: list[httpx2.Response] = []
+
+    def call() -> None:
+        if version == MODERN:
+            answers.append(modern(client, token, "tools/call", params, name=tool))
+        else:
+            answers.append(handshake_call(client, token, params))
+
+    assert tool_call_changes(hub, call) == {
+        f'mcp_hub_tool_calls_total{{tool="{tool}",outcome="invalid_argument"}}': 1.0
+    }
+    result = body(answers[0])["result"]
+    assert result["isError"] is True
+    assert result["content"][0]["text"].startswith(f"Error executing tool {tool}: ")  # the SDK's answer, unchanged
+
+
+def test_a_validation_error_inside_a_tool_is_no_refused_argument(
+    hub: HubApp, client: TestClient, tokens: TokenFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(ctx: object) -> object:
+        return CapabilityInfo.model_validate({})
+
+    monkeypatch.setattr("mcp_hub.tools.accounts.build_list_accounts", broken)
+    params: dict[str, object] = {"name": "list_accounts", "arguments": {}}
+    changes = tool_call_changes(hub, lambda: modern(client, tokens.mint(), "tools/call", params, name="list_accounts"))
+    assert 'mcp_hub_tool_calls_total{tool="list_accounts",outcome="invalid_argument"}' not in changes
+
+
+@pytest.mark.parametrize(
+    ("params", "name", "status"),
+    [
+        ({"name": "no_such_tool", "arguments": {"limit": "abc"}}, "no_such_tool", 200),
+        ({"name": "list_unread", "arguments": "abc"}, "list_unread", 400),
+        ({"name": "list_unread", "arguments": {"limit": "abc"}}, "get_events", 400),
+    ],
+    ids=["unknown-tool", "arguments-not-an-object", "name-header-mismatch"],
+)
+def test_requests_that_reach_no_tool_count_nothing(
+    hub: HubApp, client: TestClient, tokens: TokenFactory, params: dict[str, object], name: str, status: int
+) -> None:
+    def call() -> None:
+        assert modern(client, tokens.mint(), "tools/call", params, name=name).status_code == status
+
+    assert tool_call_changes(hub, call) == {}
 
 
 def test_tool_enum_matches_the_registered_tools(client: TestClient, tokens: TokenFactory) -> None:

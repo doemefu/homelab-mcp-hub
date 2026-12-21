@@ -5,13 +5,16 @@ import re
 import time
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
-from typing import Final
+from typing import Any, Final, cast
 
 import anyio
-from mcp.server.auth.provider import AccessToken
+from mcp.server.auth.provider import AccessToken, TokenVerifier
 from mcp.server.auth.settings import AuthSettings
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError as SdkToolError
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import CallToolResult, InputRequiredResult
+from pydantic import ValidationError
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -25,11 +28,12 @@ from mcp_hub.config import ALLOWLIST_FILE, Settings
 from mcp_hub.health import StatusStore, capability_status, missing_credentials
 from mcp_hub.jwks import JwksCache
 from mcp_hub.logging import apply_logger_levels, log_event
-from mcp_hub.metrics import CONTENT_TYPE, Metrics, RejectionCheck
+from mcp_hub.metrics import CONTENT_TYPE, TOOL_NAMES, Metrics, RejectionCheck, ToolName
 from mcp_hub.providers import Adapters, MailboxOpener
 from mcp_hub.registry import CAPABILITIES, Registry
 from mcp_hub.tokenstore.store import StoreConfig
 from mcp_hub.tools import HubContext, register_tools
+from mcp_hub.tools.common import log_tool_call
 
 REQUIRED_SCOPES: Final = ("mail:read", "calendar:read")
 ALLOWED_ORIGINS: Final = ("https://claude.ai", "https://claude.com")
@@ -229,6 +233,47 @@ class HubApp:
     readiness: Readiness = field(default_factory=Readiness)
 
 
+class HubServer(MCPServer):
+    """Counts and logs a tool call that the SDK refuses against the input schema (spec 080 §9.7, #91). The hub's tool
+    function, which writes the `tool_call` line of every other call, never runs for it. The answer is the SDK's."""
+
+    def __init__(
+        self,
+        *,
+        name: str,
+        version: str,
+        instructions: str,
+        token_verifier: TokenVerifier,
+        auth: AuthSettings,
+        metrics: Metrics,
+    ) -> None:
+        super().__init__(
+            name=name, version=version, instructions=instructions, token_verifier=token_verifier, auth=auth
+        )
+        self._metrics = metrics
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], context: Context[Any, Any] | None = None
+    ) -> CallToolResult | InputRequiredResult:
+        started = time.perf_counter()
+        try:
+            return await super().call_tool(name, arguments, context)
+        except SdkToolError as exc:
+            # Exactly this class: a ValidationError raised by the tool itself arrives as the subclass
+            # UnexpectedToolError. An unknown tool has no cause, so a client's name never becomes a label.
+            refused = type(exc) is SdkToolError and isinstance(exc.__cause__, ValidationError)
+            if refused and name in TOOL_NAMES:
+                log_tool_call(
+                    cast(ToolName, name),
+                    started=started,
+                    outcome="invalid_argument",
+                    accounts=[],
+                    result_count=0,
+                    metrics=self._metrics,
+                )
+            raise
+
+
 def create_app(
     settings: Settings,
     registry: Registry,
@@ -248,7 +293,7 @@ def create_app(
         allowlist=SubjectAllowlist(settings.secrets_dir / ALLOWLIST_FILE, clock=monotonic),
         metrics=metrics,
     )
-    server = MCPServer(
+    server = HubServer(
         name="mcp-hub",
         version=__version__,
         instructions=INSTRUCTIONS,
@@ -262,6 +307,7 @@ def create_app(
                 "validate_token_resource": False,  # the verifier checks aud itself (§4.3 row 4)
             }
         ),
+        metrics=metrics,
     )
     apply_logger_levels(settings.log_level)  # MCPServer() calls logging.basicConfig (spec 080 §9.7)
     context = HubContext(
