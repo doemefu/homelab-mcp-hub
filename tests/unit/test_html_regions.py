@@ -108,21 +108,12 @@ CORPUS = [
     # </form> closes only the form: an open block stays inside the hidden form.
     ("<form hidden><div></form>SECRET</div>", "SECRET", None),
     ("<form hidden><div>x</div></form>after", "x", "after"),
-    # </form> does not close an element opened inside the form: the next </span> closes that one, not the hidden one.
-    ("<span hidden><form><span></form></span>SECRET", "SECRET", None),
-    ("<label hidden><form><label></form></label>SECRET", "SECRET", None),
-    ("<x-foo hidden><form><x-foo></form></x-foo>SECRET", "SECRET", None),
-    ("<span hidden><form><span></form></span></span>after", None, "after"),
+    # Balanced same-name elements inside a block, a form or a table.
     ("<span hidden><form><span>x</span></form></span>after", "x", "after"),
-    ("<span hidden><span><form></span></form></span>SECRET", "SECRET", None),
-    ("<span hidden><form><span><div></span></div></form></span>SECRET", "SECRET", None),
-    ("<span hidden><form><span><div></form></div></span>SECRET", "SECRET", None),
-    # Any other block does close it.
-    ("<span hidden><div><span></div></span>after", None, "after"),
-    ("<label hidden><section><label></section></label>after", None, "after"),
-    ("<x-foo hidden><div><x-foo></div></x-foo>after", None, "after"),
-    ("<span hidden><form><div><span></div></form></span>after", None, "after"),
-    ("<span hidden><div><form><span></form></div></span>after", None, "after"),
+    ("<b hidden><div><b>x</b></div></b>after", "x", "after"),
+    ("<b hidden><table><tr><td><b>x</b></td></tr></table></b>after", "x", "after"),
+    # Tags of the region's name inside a table are not counted: this </span> does not close the span in the form.
+    ("<span hidden><form><span><table><tr><td></span></td></tr></table></form></span>SECRET", "SECRET", None),
     # A browser keeps body and html open to the end of the document, whatever follows their end tags.
     ("<body hidden><p>x</p></body>SECRET", "SECRET", None),
     ("<body style='display:none'>x</body></html><p>SECRET</p>", "SECRET", None),
@@ -175,6 +166,29 @@ def test_a_block_keeps_a_hidden_inline_element_open(inline: str, block: str) -> 
     assert text.strip() == "after"
 
 
+@pytest.mark.parametrize("name", ["span", "label", "x-foo", "b", "i"])
+@pytest.mark.parametrize(
+    "content",
+    [
+        # The browser keeps the inner element open: </form> closes only the form, and form and div close the p before
+        # the inner element starts. For b and i, the browser remembers the inner one after its block has ended.
+        "<form>{0}</form>",
+        "<p><div></div>{0}</p>",
+        "<p><form>{0}</form></p>",
+        # Over-hidden by design for span, label and x-foo: there a browser closes the inner element with the block.
+        "<div>{0}</div>",
+        "<section>{0}</section>",
+        "<p>{0}</p>",
+        "<form><div>{0}</div></form>",
+        "<div><form>{0}</form></div>",
+    ],
+)
+def test_an_unclosed_same_name_element_keeps_the_region_open(name: str, content: str) -> None:
+    html = f"<{name} hidden>{content.format(f'<{name}>')}</{name}>"
+    assert "SECRET" not in html_to_text(f"{html}SECRET")
+    assert "after" in html_to_text(f"{html}</{name}>after")
+
+
 @pytest.mark.parametrize("content", ["<p>a<p>b</p>", "<div><p>a</div>", "<ul><li>a<li>b</ul>", "<dl><dt>a<dd>b</dl>"])
 def test_omitted_end_tags_in_a_hidden_inline_element_over_hide_by_design(content: str) -> None:
     """A browser closes these blocks itself and shows the text after </span>; the rule waits for their end tags."""
@@ -205,13 +219,17 @@ class Rule:
     def __init__(self) -> None:
         self.region: str | None = None
         self.depth = 0
-        self.inner = 0  # same-name elements opened inside open boundaries that will not close them
         self.bounds: dict[str, int] = {}
         self.raw: str | None = None
         self.to_end = False
 
     def hidden(self) -> bool:
         return self.to_end or self.region is not None
+
+    def shielded(self) -> bool:
+        """Whether tags of the region's name are ignored: in a table or the like, for li also in a list."""
+        scope = SCOPE | {"ul", "ol"} if self.region == "li" else SCOPE
+        return any(count for name, count in self.bounds.items() if name in scope)
 
     def start(self, name: str, *, hiding: bool, self_closing: bool = False) -> None:
         if self.to_end or (self_closing and name in {"svg", "math"}):
@@ -225,11 +243,8 @@ class Rule:
         boundaries = SCOPE | BLOCKS if self.region in BLOCK_BOUND else SCOPE
         if self.region == "li":
             boundaries = SCOPE | {"ul", "ol"}
-        opened = {boundary for boundary, count in self.bounds.items() if count}
-        if name == self.region and not opened:
+        if name == self.region and not self.shielded():
             self.depth += 1
-        elif name == self.region and opened == {"form"}:
-            self.inner += 1
         elif name in boundaries:
             self.bounds[name] = self.bounds.get(name, 0) + 1
         elif name in RAW_TEXT:
@@ -246,19 +261,14 @@ class Rule:
             return
         if self.bounds.get(name):
             self.bounds[name] -= 1
-            if not sum(self.bounds.values()):
-                self.depth, self.inner = self.depth + self.inner, 0
             return
-        if name != self.region:
+        if name != self.region or self.shielded():
             return
-        opened = {boundary for boundary, count in self.bounds.items() if count}
-        if opened:
-            if opened == {"form"} and self.inner:
-                self.inner -= 1
+        if self.depth == 1 and sum(self.bounds.values()):  # the hidden element itself: a block inside it is open
             return
         self.depth -= 1
         if not self.depth:
-            self.region, self.bounds, self.inner = None, {}, 0
+            self.region, self.bounds = None, {}
 
     def script(self, data: str) -> None:
         lowered = data.lower()

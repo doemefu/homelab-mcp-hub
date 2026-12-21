@@ -183,20 +183,22 @@ class _TextExtractor(HTMLParser):
     of the document; a self-closing svg or math is empty. While a scope boundary (table, object, applet, marquee,
     template, button; for li also ol and ul; for form and any inline or unknown element such as span, b or x-foo
     also block elements such as div or p) is open inside the region, the region's end tag is not in scope and is
-    ignored, as in a browser. An element of the region's name opened inside a form outlives </form>, so it counts.
-    A hidden body or html hides the rest of the document. A head region ends at body or
-    at the first element not allowed in head. Script data with "<!--" and a later "<script" hides the rest.
+    ignored, as in a browser. Tags of the region's name keep counting inside such a block, and an element left open
+    there is never discarded: a browser may keep it open too. A hidden body or html hides the rest of the document. A
+    head region ends at body or at the first element not allowed in head. Script data with "<!--" and a later
+    "<script" hides the rest.
 
     Known limits: hidden-content removal is best effort and errs towards hiding. It recognises the hidden attribute
     and inline display:none / visibility:hidden only, not CSS classes or style sheets, zero-size or same-colour text
     or off-screen positioning, and it does not reproduce every HTML5 tree-construction rule: a misnested end tag
-    that a browser ignores can still clear a boundary (`</div>` inside a table, `</b>` after a nested `<b>` in a
-    div) and end a region early. Mail content reaches the model marked as untrusted regardless.
+    that a browser ignores can still count (`</div>` inside a table opened in the div, `</span>` inside a block
+    opened in an inner span) and end a region early. Mail content reaches the model marked as untrusted regardless.
 
     Accepted over-hiding: a hiding element that relies on an implied end tag (`<p hidden>` followed by another
     `<p>` without `</p>`, likewise li, td, tr) hides everything up to its balancing explicit end tag or the end
     of the document. So does a hidden inline element or form that contains a block without its end tag
-    (`<span hidden><p>a<p>b</p></span>`, likewise li, dt, dd), and a formatting element closed across an open
+    or a same-name element without its own (`<span hidden><p>a<p>b</p></span>`, likewise li, dt, dd;
+    `<span hidden><p><span></p></span>`), and a formatting element closed across an open
     block."""
 
     def __init__(self) -> None:
@@ -204,9 +206,9 @@ class _TextExtractor(HTMLParser):
         self.parts: list[str] = []
         self._region: str | None = None  # tag name of the hidden region
         self._depth = 0  # open elements of that name inside the region
-        self._bounds: dict[str, int] = {}  # open scope boundaries inside the region, per tag (fixed tag set)
+        self._bounds: dict[str, int] = {}  # open boundaries inside the region, per tag (fixed tag set)
         self._bound_total = 0
-        self._inner = 0  # elements of that name opened inside a form that is still open: </form> does not close them
+        self._scope_total = 0  # those that also stop the count of the region's name (table, ...), without the blocks
         self._raw: str | None = None  # raw-text element inside the region: everything up to its end tag is ignored
         self._in_script = False  # the parser delivers script data
         self._script_comment = False  # that script data has opened "<!--"
@@ -216,7 +218,7 @@ class _TextExtractor(HTMLParser):
         return self._region is None and not self._hide_rest
 
     def _close_region(self) -> None:
-        self._region, self._depth, self._bounds, self._bound_total, self._inner = None, 0, {}, 0, 0
+        self._region, self._depth, self._bounds, self._bound_total, self._scope_total = None, 0, {}, 0, 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self._start(tag, attrs, self_closing=False)
@@ -249,21 +251,14 @@ class _TextExtractor(HTMLParser):
             else:
                 self._region, self._depth = tag, 1
 
-    def _only_forms_open(self) -> bool:
-        return self._bound_total == self._bounds.get("form", 0)
-
     def _start_in_region(self, tag: str) -> None:
-        if self._region == "li":
-            boundaries = _LIST_ITEM_BOUNDARIES
-        else:
-            boundaries = _SCOPE_BOUNDARIES if self._region in _SCOPE_RULE else _BLOCK_BOUNDARIES
-        if tag == self._region and not self._bound_total:
+        scopes = _LIST_ITEM_BOUNDARIES if self._region == "li" else _SCOPE_BOUNDARIES
+        if tag == self._region and not self._scope_total:
             self._depth += 1
-        elif tag == self._region and self._only_forms_open():
-            self._inner += 1
-        elif tag in boundaries:
+        elif tag in scopes or (tag in _BLOCK_BOUNDARIES and self._region not in _SCOPE_RULE):
             self._bounds[tag] = self._bounds.get(tag, 0) + 1
             self._bound_total += 1
+            self._scope_total += tag in scopes
         elif tag in _RAW_TEXT:
             self._raw = tag
         elif tag in _HIDE_REST:
@@ -280,14 +275,11 @@ class _TextExtractor(HTMLParser):
             if self._bounds.get(tag):
                 self._bounds[tag] -= 1
                 self._bound_total -= 1
-                if not self._bound_total:
-                    self._depth, self._inner = self._depth + self._inner, 0
+                self._scope_total -= tag in (_LIST_ITEM_BOUNDARIES if self._region == "li" else _SCOPE_BOUNDARIES)
                 return
-            if tag != self._region:
+            if tag != self._region or self._scope_total:  # not in scope while a scope boundary is open
                 return
-            if self._bound_total:  # the region's own element is not in scope while a boundary is open
-                if self._inner and self._only_forms_open():
-                    self._inner -= 1
+            if self._depth == 1 and self._bound_total:  # a block is open inside the region's own element
                 return
             self._depth -= 1
             if self._depth:
