@@ -88,6 +88,17 @@ It prints peak RSS and CPU per call, then the container's cgroup `memory.peak` a
 
 `--scenario search` drives `search_messages` (folder `all`, three words, one non-ASCII) for `icloud` accounts through the IMAP fake: every SEARCH answers 5,001 hits per folder (one more than the cap) with hostile 8 KiB candidate rows, and the 50 chosen items carry 64 KiB summary headers, 4 KiB snippets and 10,000-part BODYSTRUCTUREs (`--structure-parts`). `--scenario search-graph` drives it for `--accounts` Graph accounts through the in-process transport, alternating a word search (a refused over-cap answer, then the 1 MiB answer of the halved `$top`) with a filter-only search whose read-on takes 5 list requests of 1 MiB per folder. `--long-from` gives every bulk hit of `search` an 8 KiB From (CPU heavy; the search returns at 16.15-16.45 s with the calendar, the batch wall time is longer because the concurrent `get_events` call finishes later on one CPU). The gate is the same as for `list`: `--accounts 2 --parallel 2 --calls 10`, alone and with `--with-calendar nonascii-240k`, cgroup `memory.peak` ≤ 290 MiB and `oom_kill` 0 at `--memory=320m`; results in INTERFACES.md.
 
+**CI memory gate (#84).** The CI job `image-smoke` runs one fixed scenario in the image it built and fails above 290 MiB cgroup `memory.peak` (spec 080 D86), on an `oom_kill`, or when the probe did less than the full work:
+
+```bash
+docker run --rm --memory=320m --memory-swap=320m --cpus=1 --read-only --tmpfs /tmp \
+  -v "$PWD":/work:ro -e PYTHONPATH=/app/src:/work mcp-hub:dev \
+  python /work/scripts/memory_probe.py --scenario search --accounts 2 --parallel 2 \
+  --with-calendar nonascii-240k --calls 3 --time-scale 10 --max-peak-mib 290
+```
+
+`--max-peak-mib` turns the gate on: every search must return its 50 items without `time_limit` or an account error, the fakes must have served exactly 50 BODYSTRUCTUREs and 50 body texts per search, and `get_events` must return the pinned full-run values (`GATE_EVENTS`, `GATE_SKIPPED`; update them when the calendar scenario changes). It uses the largest response budget (70,000 characters), so that all 50 items fit. `--time-scale 10` stretches the hub's time limits; without it a slow CPU cuts the calls short and the peak says nothing. An exit code of 137 is an OOM kill at the 320 MiB limit. CI measures amd64 with this one scenario; the other scenarios and arm64 stay manual.
+
 ### IMAP probe
 
 `scripts/imap_probe.py --host <imap host>` is run by the owner on their own machine. It is read-only (an allowlist proxy, `EXAMINE` only), asks for the credentials at a prompt and writes nothing. It prints mailbox roles, counts and LIST/EXAMINE/SEARCH timings, including the bracketed Message-ID search (O35). Paste only the part after `--- result ---`; `--show-names` adds mailbox names, which are private.
