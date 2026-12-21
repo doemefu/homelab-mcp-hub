@@ -775,10 +775,16 @@ def thread_main(args: argparse.Namespace) -> None:
     print(f"cgroup memory.peak {cgroup('memory.peak')}; memory.events {cgroup('memory.events')}", flush=True)
 
 
+def list_since() -> str:
+    """Relative to today: the hub refuses a start more than 30 days back."""
+    return (datetime.now(UTC) - timedelta(days=20)).isoformat(timespec="seconds")
+
+
 async def list_call(ctx: HubContext, args: argparse.Namespace) -> list[str]:
     """`--accounts` accounts times `--parallel` concurrent workers, each running list_messages (folder `all`) and
     list_unread for its account; `--with-calendar` adds get_events."""
     notes: list[str] = []
+    since = list_since()
 
     async def listing(account: str) -> None:
         async def messages() -> None:
@@ -787,7 +793,7 @@ async def list_call(ctx: HubContext, args: argparse.Namespace) -> list[str]:
                 tool="list_messages",
                 account=account,
                 folder="all",
-                since="2026-10-01T00:00:00+00:00",
+                since=since,
                 unread_only=None,
                 direction=None,
                 limit=LIST_ITEMS,
@@ -796,9 +802,7 @@ async def list_call(ctx: HubContext, args: argparse.Namespace) -> list[str]:
             notes.append(f"{account} list_messages: {len(result.items)} items, truncated {result.truncated}")
 
         async def unread() -> None:
-            result, _, _ = await run_list_unread(
-                ctx, account=account, since="2026-10-01T00:00:00+00:00", limit=LIST_ITEMS, cursor=None
-            )
+            result, _, _ = await run_list_unread(ctx, account=account, since=since, limit=LIST_ITEMS, cursor=None)
             notes.append(f"{account} list_unread: {len(result.items)} items, truncated {result.truncated}")
 
         async with anyio.create_task_group() as inner:

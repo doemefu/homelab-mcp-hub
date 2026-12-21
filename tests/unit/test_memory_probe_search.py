@@ -12,6 +12,8 @@ import pytest
 
 from mcp_hub.providers.graph import MAX_LIST_RESPONSE_BYTES
 from mcp_hub.providers.imap_session import MAX_SEARCH_CANDIDATES
+from mcp_hub.tools.common import parse_timestamp
+from mcp_hub.tools.mail import window_start
 
 
 def _load() -> ModuleType:
@@ -65,6 +67,10 @@ def test_search_fetch_builds_a_structure_of_the_configured_parts(probe: ModuleTy
     rows = client.fetch([probe.SEARCH_HITS], ["BODYSTRUCTURE"])
     structure = rows[probe.SEARCH_HITS][b"BODYSTRUCTURE"]
     assert len(structure[0]) == probe.STRUCTURE_PARTS - 1
+
+
+def test_list_window_is_accepted_today(probe: ModuleType) -> None:
+    assert window_start(parse_timestamp(probe.list_since(), "since"), datetime.now(UTC))
 
 
 def _get(probe: ModuleType, transport: httpx2.MockTransport, path: str, **params: str) -> httpx2.Response:
