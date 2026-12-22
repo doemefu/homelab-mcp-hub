@@ -7,9 +7,15 @@ metadata:
     app: mcp-hub
 spec:
   replicas: 1
-  # Single writer for token rotation and in-memory 2025-11-25 sessions (spec 080 §9.6).
+  # The old pod starts terminating before the new one is created, but Kubernetes does not wait for it to exit: two pods
+  # can overlap (normally for seconds; longer when a node is lost). Rotation of the refresh token stays safe through the
+  # row lock on the token row (spec 080 §6.3), not through this strategy. Not `Recreate`: it waits for a pod stuck on a
+  # dead node, so a rollout never finishes (#133).
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   selector:
     matchLabels:
       app: mcp-hub
@@ -31,7 +37,7 @@ spec:
         - name: mcp-hub
           # Image tag is managed by Flux image automation. The initial tag is a placeholder that was never
           # built (data-service bootstrap pattern): Flux replaces it once doemefu/homelab#177 wires cluster/apps/mcp-hub/.
-          image: ghcr.io/doemefu/homelab-mcp-hub:main-20261212T145032 # {"$imagepolicy": "flux-system:mcp-hub"}
+          image: ghcr.io/doemefu/homelab-mcp-hub:main-20261222T112837 # {"$imagepolicy": "flux-system:mcp-hub"}
           ports:
             - name: mcp
               containerPort: 8083

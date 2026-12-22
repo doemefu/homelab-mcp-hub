@@ -266,7 +266,7 @@ class ThreadBody:
     source: BodySource
     quote_removal: QuoteRemoval
     original_chars: int | None  # None for a server cut ("server") and for an omitted body
-    cut: bool  # the 64 KiB fetch or the uniqueBody cap, or the BODY_KEEP_FACTOR * max_chars keep, cut the text
+    cut: bool  # the 64 KiB fetch, a Graph body cap (raw HTML, text) or the BODY_KEEP_FACTOR * max_chars keep cut it
     omitted: bool  # not read
 
     def __post_init__(self) -> None:

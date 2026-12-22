@@ -371,6 +371,36 @@ def test_gmail_text_value_keeps_a_dash_only_between_letters_or_digits(word: str,
     assert imap_value_keys(SearchTerms((word,), None, None, None), gmail=True) == [("TEXT", value)]
 
 
+@pytest.mark.parametrize(
+    ("word", "value"),
+    [
+        ("OR", "or"),
+        ("Or", "or"),
+        ("AND", "and"),
+        ("{5}", "5"),
+        ("{a", "a"),
+        ("a{5}b", "a 5 b"),
+        ("from:alice", "from alice"),
+        ("in:anywhere", "in anywhere"),
+        ("Re:", "re"),
+        ("12:30", "12 30"),
+        ("from\uff1aalice", "from alice"),  # fullwidth colon
+    ],
+)
+def test_gmail_text_value_neutralises_operator_words_braces_and_colons(word: str, value: str) -> None:
+    """#73 G6 (spec \u00a710.1, R42): Gmail applies its operators inside a quoted TEXT value, so none may be left. The
+    terms are built directly, as the parser already refuses some of these words. Another server gets the word as is."""
+    terms_ = SearchTerms((word,), None, None, None)
+    assert imap_value_keys(terms_, gmail=True) == [("TEXT", value)]
+    assert imap_value_keys(terms_, gmail=False) == [("TEXT", word)]
+
+
+@pytest.mark.parametrize("word", ["{}", ":", "{:}", "::"])
+def test_gmail_word_of_braces_and_colons_only_is_dropped(word: str) -> None:
+    assert imap_value_keys(SearchTerms((word, "x"), None, None, None), gmail=True) == [("TEXT", "x")]
+    assert imap_value_keys(SearchTerms((word,), None, None, None), gmail=True) is None
+
+
 def test_gmail_text_value_has_no_dash_after_a_space_or_at_the_start() -> None:
     for word in ("@-x", "foo@-bar", "a--b", "e\u0301-x", "'-x", ".-x", "x.-y", "x'-y"):
         [(_, value)] = imap_value_keys(SearchTerms((word,), None, None, None), gmail=True) or [("TEXT", "")]

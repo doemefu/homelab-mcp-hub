@@ -19,6 +19,8 @@ from mcp_hub.providers.imap_guard import (
     MAX_EXAMINE_NAME_CHARS,
     MAX_FETCH_UIDS,
     MAX_PARTIAL_BYTES,
+    MAX_SEARCH_VALUES,
+    MAX_TEXT_VALUES,
     PASS_THROUGH,
     PLAIN_ITEMS,
     GuardedImapClient,
@@ -577,6 +579,10 @@ _REFUSALS: dict[str, tuple[Any, Any]] = {
     "6x700-bytes": (_NOT_DRAFT, [("TEXT", "ü" * 350)] * 6),
     "lone-surrogate": (_NOT_DRAFT, [("TEXT", "\ud800ü")]),
     "crlf": (_NOT_DRAFT, [("TEXT", "a\r\nü")]),
+    "crlf-ascii": (_NOT_DRAFT, [("TEXT", "a\r\nb")]),
+    "cr-ascii": (_NOT_DRAFT, [("TEXT", "a\rb")]),
+    "lf-ascii": (_NOT_DRAFT, [("FROM", "a\nb")]),
+    "lf-ascii-at-the-end": (_NOT_DRAFT, [("SUBJECT", "ab\n")]),
     "nul": (_NOT_DRAFT, [("TEXT", "ü\x00")]),
     "c1": (_NOT_DRAFT, [("TEXT", "ü\x85")]),
     "12-values": (_NOT_DRAFT, [("TEXT", "a")] * 8 + [("FROM", "a"), ("TO", "a"), ("SUBJECT", "a"), ("TEXT", "a")]),
@@ -611,6 +617,24 @@ def test_search_values_refusals_send_nothing(case: str) -> None:
             guard.search_values(prefix, values)
         assert recorder.lines == sent
         assert recorder.literals == []
+
+
+def test_search_values_count_caps_are_separate() -> None:
+    """#73 G7: 9 TEXT keys stay under MAX_SEARCH_VALUES and are refused by the TEXT cap; one value over
+    MAX_SEARCH_VALUES is refused by the total count, checked first. The refusal text tells which check fired."""
+    filters = [("FROM", "a"), ("TO", "a"), ("SUBJECT", "a")]
+    assert MAX_TEXT_VALUES + 1 == 9 <= MAX_SEARCH_VALUES == 11
+    with WireRecorder() as recorder:
+        guard = GuardedImapClient(hub_client(recorder), CallDeadline.start(), registry_inbox_raw="INBOX")
+        guard.login("user", "secret")
+        sent = list(recorder.lines)
+        with pytest.raises(ImapCommandRefused, match=r"^search key refused$"):
+            guard.search_values(_NOT_DRAFT, [("TEXT", "a")] * 9)
+        with pytest.raises(ImapCommandRefused, match=r"^search values refused$"):
+            guard.search_values(_NOT_DRAFT, [("TEXT", "a")] * 9 + filters)
+        assert recorder.lines == sent
+        guard.search_values(_NOT_DRAFT, [("TEXT", "a")] * 8 + filters)  # exactly MAX_SEARCH_VALUES
+        assert len(recorder.lines) == len(sent) + 1
 
 
 def test_literal_of_exactly_800_bytes_and_a_total_of_exactly_4096_are_accepted() -> None:

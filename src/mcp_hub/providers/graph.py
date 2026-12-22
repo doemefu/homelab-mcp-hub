@@ -86,7 +86,13 @@ from mcp_hub.providers.graph_status import (
     message_id_filter,
     thread_facts,
 )
-from mcp_hub.providers.graph_thread import MAX_UNIQUE_BODY_READS, THREAD_LIST_TOP, body_text, thread_list_params
+from mcp_hub.providers.graph_thread import (
+    MAX_UNIQUE_BODY_READS,
+    THREAD_LIST_TOP,
+    body_text,
+    cut_html,
+    thread_list_params,
+)
 from mcp_hub.providers.headers import MAX_REFERENCES, bare_message_id, msg_id_tokens, valid_message_id
 from mcp_hub.providers.threads import (
     FOLDER_RANK,
@@ -1230,11 +1236,12 @@ class GraphMailbox:
         content = body.get("content") if isinstance(body, dict) else None
         if not isinstance(content, str):
             return "", "none", False
+        if isinstance(body, dict) and body.get("contentType") == "html":
+            html, html_cut = cut_html(content)  # L10
+            return html_to_text(html), "text/html-converted", html_cut
         encoded = content.encode("utf-8", "surrogatepass")
         cut = len(encoded) > MAX_TEXT_PART_BYTES  # L10
         text = encoded[:MAX_TEXT_PART_BYTES].decode("utf-8", "ignore") if cut else content
-        if isinstance(body, dict) and body.get("contentType") == "html":
-            return html_to_text(text), "text/html-converted", cut
         return text, "text/plain", cut
 
     def _attachments(
