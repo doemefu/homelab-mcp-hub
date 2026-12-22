@@ -83,7 +83,11 @@ from mcp_hub.config import load_settings
 from mcp_hub.health import StatusStore
 from mcp_hub.ids import GraphMessageRef, StableRef, encode_message_id, encode_ref
 from mcp_hub.providers import Adapters
+from mcp_hub.providers import base as base_module
+from mcp_hub.providers import caldav as caldav_module
+from mcp_hub.providers import deadline as deadline_module
 from mcp_hub.providers import imap as imap_module
+from mcp_hub.providers import imap_thread as imap_thread_module
 from mcp_hub.providers.caldav import MAX_REPORT_BYTES_PER_CALL, CalDavCalendarSource, SlowObjectCache
 from mcp_hub.providers.deadline import CallDeadline
 from mcp_hub.providers.folders import GRAPH_WELL_KNOWN, FolderMapCache
@@ -93,7 +97,8 @@ from mcp_hub.providers.imap import ImapMailbox
 from mcp_hub.providers.msidentity import GraphAccount
 from mcp_hub.registry import Account, load_registry
 from mcp_hub.tools import HubContext
-from mcp_hub.tools.calendar import run_get_events
+from mcp_hub.tools import common as common_module
+from mcp_hub.tools.calendar import GetEventsResult, run_get_events
 from mcp_hub.tools.mail import run_get_message, run_list_messages, run_list_unread
 from mcp_hub.tools.mail_search import run_search_messages
 from mcp_hub.tools.mail_thread import run_get_thread
@@ -228,6 +233,7 @@ def source(account: str, scenario: str, calendars: int) -> CalDavCalendarSource:
         username="probe",
         password="probe",
         include="all",
+        timeout=base_module.PROVIDER_TIMEOUT_SECONDS,  # read here: the class default is bound before --time-scale
         client_factory=lambda user, password, timeout: httpx2.Client(
             auth=(user, password), transport=transport, trust_env=False
         ),
@@ -324,6 +330,7 @@ def context(
     imap: Callable[[str], ImapMailbox] | None = None,
     thread_graph: bool = False,
     search_graph: bool = False,
+    budget: int | None = None,
 ) -> HubContext:
     """`accounts` icloud accounts (calendar scenario and/or fake IMAP mailboxes) and, with `graph`, as many Graph
     accounts (`outlook`, `outlook1`, ...; one for graph-message)."""
@@ -355,8 +362,11 @@ def context(
             raise SystemExit("no mailbox for this account")
         return imap(account.id)
 
+    env = {"HUB_SECRETS_DIR": str(secrets)}
+    if budget is not None:
+        env["HUB_RESPONSE_BUDGET_CHARS"] = str(budget)
     return HubContext(
-        load_settings({"HUB_SECRETS_DIR": str(secrets)}),
+        load_settings(env),
         registry,
         StatusStore(),
         Adapters(mailbox=mailbox, calendar=lambda account, deadline: sources[account.id]),
@@ -504,12 +514,35 @@ class ProbeFolder(FakeFolder):
     bulk: frozenset[int] = frozenset()  # the hostile hits: found by every header or date SEARCH without being matched
 
 
+class Served:
+    """Candidate rows, BODYSTRUCTUREs and body texts the fakes answered; the workers run in several threads."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.candidates = self.structures = self.bodies = 0
+
+    def add(self, candidates: int, structures: int, bodies: int) -> None:
+        with self._lock:
+            self.candidates += candidates
+            self.structures += structures
+            self.bodies += bodies
+
+
+SERVED = Served()
+
+
 class ProbeClient(FakeImapClient):
     def fetch(self, messages: str | Sequence[int], items: str | Sequence[str]) -> dict[int, dict[bytes, object]]:
         rows = super().fetch(messages, items)
+        candidates = structures = bodies = 0
         for uid, row in rows.items():
+            # pass 1 of the list pipeline asks for the date without the structure; the summaries of pass 2 ask for both
+            candidates += b"INTERNALDATE" in row and b"BODYSTRUCTURE" not in row
             if b"BODYSTRUCTURE" in row:
                 row[b"BODYSTRUCTURE"] = structure(uid)
+                structures += 1
+            bodies += sum(k.startswith(b"BODY[") and b"HEADER" not in k and bool(v) for k, v in row.items())
+        SERVED.add(candidates, structures, bodies)
         return rows
 
     def search(self, criteria: bytes) -> list[int]:
@@ -775,10 +808,16 @@ def thread_main(args: argparse.Namespace) -> None:
     print(f"cgroup memory.peak {cgroup('memory.peak')}; memory.events {cgroup('memory.events')}", flush=True)
 
 
+def list_since() -> str:
+    """Relative to today: the hub refuses a start more than 30 days back."""
+    return (datetime.now(UTC) - timedelta(days=20)).isoformat(timespec="seconds")
+
+
 async def list_call(ctx: HubContext, args: argparse.Namespace) -> list[str]:
     """`--accounts` accounts times `--parallel` concurrent workers, each running list_messages (folder `all`) and
     list_unread for its account; `--with-calendar` adds get_events."""
     notes: list[str] = []
+    since = list_since()
 
     async def listing(account: str) -> None:
         async def messages() -> None:
@@ -787,7 +826,7 @@ async def list_call(ctx: HubContext, args: argparse.Namespace) -> list[str]:
                 tool="list_messages",
                 account=account,
                 folder="all",
-                since="2026-10-01T00:00:00+00:00",
+                since=since,
                 unread_only=None,
                 direction=None,
                 limit=LIST_ITEMS,
@@ -796,9 +835,7 @@ async def list_call(ctx: HubContext, args: argparse.Namespace) -> list[str]:
             notes.append(f"{account} list_messages: {len(result.items)} items, truncated {result.truncated}")
 
         async def unread() -> None:
-            result, _, _ = await run_list_unread(
-                ctx, account=account, since="2026-10-01T00:00:00+00:00", limit=LIST_ITEMS, cursor=None
-            )
+            result, _, _ = await run_list_unread(ctx, account=account, since=since, limit=LIST_ITEMS, cursor=None)
             notes.append(f"{account} list_unread: {len(result.items)} items, truncated {result.truncated}")
 
         async with anyio.create_task_group() as inner:
@@ -979,10 +1016,89 @@ def search_graph_transport() -> httpx2.MockTransport:
     return httpx2.MockTransport(handle)
 
 
-async def search_call(ctx: HubContext, args: argparse.Namespace, graph: bool, filter_only: bool) -> list[str]:
+# --- memory gate (#84, spec 080 D86) ----------------------------------------------------------------------------------
+
+# A full round of the gate scenario returns exactly these get_events values; a call cut short returns others.
+GATE_CALENDAR, GATE_ACCOUNTS, GATE_CALENDARS = "nonascii-240k", 2, 10
+GATE_EVENTS, GATE_SKIPPED = 42, 0
+GATE_PARALLEL, GATE_STRUCTURE_PARTS = 2, 10_000
+GATE_REASONS = ("result_cap",)  # every folder is over its cap; any other reason means a folder or message was lost
+GATE_CANDIDATES = 15_000  # candidate rows of one search: 5,000 in each of inbox, sent and archive
+GATE_BUDGET = 70_000  # the largest allowed response budget: all 50 hits fit, so a missing one was never read
+
+
+@dataclass(frozen=True)
+class SearchRound:
+    """What one round of `--scenario search` did, for the notes and the gate."""
+
+    searches: tuple[tuple[int, tuple[str, ...], tuple[str, ...]], ...]  # items, incomplete reasons, error codes
+    calendar: tuple[int, int, int] | None  # get_events: items, skipped objects, account errors
+    candidates: int
+    structures: int
+    bodies: int
+
+
+def gate_failures(rounds: Sequence[SearchRound], peak: str, events: str, *, max_mib: int, searches: int) -> list[str]:
+    """Why the gate fails (empty: it passes). A round that did less than the full work measured nothing, so it fails
+    like a peak above the limit. `peak` and `events` are the cgroup files' texts as `cgroup` returns them."""
+    failures: list[str] = []
+    if not peak.isdigit():
+        failures.append(f"memory.peak is not readable: {peak!r}")
+    elif int(peak) > max_mib * 2**20:
+        failures.append(f"memory.peak {int(peak) / 2**20:.1f} MiB is above {max_mib} MiB")
+    kills = re.search(r"\boom_kill (\d+)", events)
+    if kills is None:
+        failures.append(f"memory.events is not readable: {events!r}")
+    elif int(kills[1]):
+        failures.append(f"oom_kill {kills[1]}")
+    if not rounds:
+        failures.append("no round ran")
+    full = searches * SEARCH_CHOSEN
+    for number, done in enumerate(rounds, start=1):
+        if len(done.searches) != searches:
+            failures.append(f"round {number}: {len(done.searches)} searches, expected {searches}")
+        for items, reasons, errors in done.searches:
+            if items != SEARCH_CHOSEN or reasons != GATE_REASONS or errors:
+                failures.append(
+                    f"round {number}: a search returned {items} items, incomplete {reasons}, errors {errors}"
+                )
+        if done.candidates != searches * GATE_CANDIDATES:
+            failures.append(f"round {number}: {done.candidates} candidate rows, expected {searches * GATE_CANDIDATES}")
+        if (done.structures, done.bodies) != (full, full):
+            failures.append(f"round {number}: {done.structures} structures and {done.bodies} bodies, expected {full}")
+        if done.calendar != (GATE_EVENTS, GATE_SKIPPED, 0):
+            failures.append(
+                f"round {number}: get_events (items, skipped, errors) {done.calendar}, "
+                f"expected {(GATE_EVENTS, GATE_SKIPPED, 0)}"
+            )
+    return failures
+
+
+def scale_time_limits(factor: float) -> None:
+    """The hub's time limits cut a call short on a slow CPU, which lowers the memory it needs; stretched limits make
+    the work the same on every machine. This includes the tool timeout (TOOL_TIMEOUT_SECONDS), which is bound as the
+    default of `gather_accounts(deadline=...)` at import and is therefore scaled there."""
+    defaults = common_module.gather_accounts.__kwdefaults__
+    if defaults is None:
+        raise SystemExit("gather_accounts has no default deadline to scale")
+    defaults["deadline"] *= factor
+    deadline_module.SOFT_STOP_SECONDS *= factor
+    base_module.PROVIDER_TIMEOUT_SECONDS *= factor
+    imap_module.BODY_RESERVE_SECONDS *= factor  # imported by name: its own binding
+    imap_thread_module.BODY_RESERVE_SECONDS *= factor
+    caldav_module.EXPANSION_BUDGET_SECONDS *= factor
+    caldav_module.OBJECT_CPU_SECONDS *= factor
+
+
+async def search_call(
+    ctx: HubContext, args: argparse.Namespace, graph: bool, filter_only: bool
+) -> tuple[list[str], SearchRound]:
     """`--accounts` accounts times `--parallel` concurrent search_messages calls (folder `all`, limit 50);
     `--with-calendar` adds get_events."""
     notes: list[str] = []
+    searches: list[tuple[int, tuple[str, ...], tuple[str, ...]]] = []
+    calendar: list[tuple[int, int, int]] = []
+    candidates, structures, bodies = SERVED.candidates, SERVED.structures, SERVED.bodies
 
     async def search(account: str) -> None:
         result, _, outcome = await run_search_messages(
@@ -999,13 +1115,16 @@ async def search_call(ctx: HubContext, args: argparse.Namespace, graph: bool, fi
         )
         reasons = sorted({i.reason for i in result.incomplete_accounts})
         errors = [e.code for e in result.account_errors]
+        searches.append((len(result.items), tuple(reasons), tuple(errors)))
         notes.append(
             f"{account}: {len(result.items)} items, truncated {result.truncated}, incomplete {reasons}, "
             f"errors {errors}, outcome {outcome}"
         )
 
     async def events() -> None:
-        notes.extend(await one_call(ctx, True, False))
+        result = await events_call(ctx)
+        calendar.append((len(result.items), result.skipped_objects, len(result.account_errors)))
+        notes.append(f"items {len(result.items)}, truncated {result.truncated}, skipped {result.skipped_objects}")
 
     async with anyio.create_task_group() as tg:
         for i in range(args.accounts):
@@ -1013,7 +1132,13 @@ async def search_call(ctx: HubContext, args: argparse.Namespace, graph: bool, fi
                 tg.start_soon(search, account_id("outlook" if graph else "icloud", i))
         if args.with_calendar:
             tg.start_soon(events)
-    return notes
+    return notes, SearchRound(
+        tuple(searches),
+        calendar[0] if calendar else None,
+        SERVED.candidates - candidates,
+        SERVED.structures - structures,
+        SERVED.bodies - bodies,
+    )
 
 
 def search_main(args: argparse.Namespace) -> None:
@@ -1025,7 +1150,9 @@ def search_main(args: argparse.Namespace) -> None:
         graph=graph,
         imap=None if graph else search_factory,
         search_graph=graph,
+        budget=None if args.max_peak_mib is None else GATE_BUDGET,
     )
+    rounds: list[SearchRound] = []
     gc.collect()
     base = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (2**20 if sys.platform == "darwin" else 1024)
     print(f"baseline peak RSS {base:.0f} MiB (imports and fakes)", flush=True)
@@ -1033,7 +1160,8 @@ def search_main(args: argparse.Namespace) -> None:
         filter_only = graph and call % 2 == 0  # Graph: word search, filter-only read-on, ...
         cpu = time.process_time()
         started = time.monotonic()
-        notes = asyncio.run(search_call(ctx, args, graph, filter_only))
+        notes, done = asyncio.run(search_call(ctx, args, graph, filter_only))
+        rounds.append(done)
         gc.collect()
         peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (2**20 if sys.platform == "darwin" else 1024)
         print(
@@ -1041,7 +1169,19 @@ def search_main(args: argparse.Namespace) -> None:
             f"CPU {time.process_time() - cpu:.1f} s, wall {time.monotonic() - started:.1f} s: {notes[0]}",
             flush=True,
         )
-    print(f"cgroup memory.peak {cgroup('memory.peak')}; memory.events {cgroup('memory.events')}", flush=True)
+    peak_text, events_text = cgroup("memory.peak"), cgroup("memory.events")
+    print(f"cgroup memory.peak {peak_text}; memory.events {events_text}", flush=True)
+    if args.max_peak_mib is None:
+        return
+    failures = gate_failures(
+        rounds, peak_text, events_text, max_mib=args.max_peak_mib, searches=args.accounts * args.parallel
+    )
+    for failure in failures:
+        print(f"memory gate: {failure}", flush=True)
+    if failures:
+        raise SystemExit(1)
+    work = f"{len(rounds)} rounds, {sum(r.bodies for r in rounds)} bodies read"
+    print(f"memory gate: passed, {int(peak_text) / 2**20:.1f} MiB of {args.max_peak_mib} MiB, {work}", flush=True)
 
 
 def cgroup(name: str) -> str:
@@ -1051,19 +1191,24 @@ def cgroup(name: str) -> str:
         return "n/a"
 
 
+async def events_call(ctx: HubContext) -> GetEventsResult:
+    result, _, _ = await run_get_events(
+        ctx,
+        start="2026-10-17T00:00:00+02:00",
+        end="2026-11-16T23:00:00+01:00",
+        account=None,
+        timezone=None,
+        limit=200,
+    )
+    return result
+
+
 async def one_call(ctx: HubContext, calendar: bool, graph: bool) -> list[str]:
     """One get_events and/or one get_message, concurrently; returns one summary per tool."""
     notes: list[str] = []
 
     async def events() -> None:
-        result, _, _ = await run_get_events(
-            ctx,
-            start="2026-10-17T00:00:00+02:00",
-            end="2026-11-16T23:00:00+01:00",
-            account=None,
-            timezone=None,
-            limit=200,
-        )
+        result = await events_call(ctx)
         notes.append(f"items {len(result.items)}, truncated {result.truncated}, skipped {result.skipped_objects}")
 
     async def message() -> None:
@@ -1157,7 +1302,33 @@ def main() -> None:
         help="override SUMMARY_STRUCTURE_CHUNK_UIDS of the list scenario (to compare sizes)",
     )
     parser.add_argument("--long-from", action="store_true", help="search: bulk hits with an 8 KiB From (CPU heavy)")
+    parser.add_argument(
+        "--time-scale",
+        type=float,
+        default=1.0,
+        help="multiply the hub's time limits, so a slow CPU does the same work; meant for the search scenario",
+    )
+    parser.add_argument(
+        "--max-peak-mib",
+        type=int,
+        help="memory gate for `--scenario search --accounts 2 --parallel 2 --with-calendar nonascii-240k`: exit 1 "
+        "above this cgroup peak, on an oom_kill, or when a round did less than the full work",
+    )
     args = parser.parse_args()
+    if min(args.calls, args.accounts, args.parallel) < 1:
+        parser.error("--calls, --accounts and --parallel must be at least 1")
+    if not args.time_scale > 0:
+        parser.error("--time-scale must be above 0")
+    if args.max_peak_mib is not None:
+        load = (args.scenario, args.with_calendar, args.accounts, args.parallel, args.calendars, args.structure_parts)
+        full = ("search", GATE_CALENDAR, GATE_ACCOUNTS, GATE_PARALLEL, GATE_CALENDARS, GATE_STRUCTURE_PARTS)
+        if load != full or args.summary_chunk is not None or args.long_from:
+            parser.error(
+                f"--max-peak-mib needs --scenario search --with-calendar {GATE_CALENDAR} --accounts {GATE_ACCOUNTS} "
+                f"--parallel {GATE_PARALLEL} --calendars {GATE_CALENDARS} --structure-parts {GATE_STRUCTURE_PARTS}, "
+                "without --summary-chunk and --long-from"
+            )
+    scale_time_limits(args.time_scale)
     if args.summary_chunk is not None:
         imap_module.SUMMARY_STRUCTURE_CHUNK_UIDS = args.summary_chunk
     if args.scenario == "status":

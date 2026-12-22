@@ -34,6 +34,7 @@ from mcp_hub.providers.graph import (
 from tests.support.clock import FakeClock
 from tests.support.graph_fixtures import (
     ARCHIVE_ID,
+    DRAFTS_ID,
     FOLDER_IDS,
     INBOX_ID,
     JUNK_ID,
@@ -423,6 +424,28 @@ def test_search_folder_filter() -> None:
         page = found(mailbox(searching(*hits), clock=clock), squery(swords("budget"), folder), clock)
         got = {int(i.meta.message_id[1:].split("@")[0]) for i in page.items if i.meta.message_id}
         assert got == numbers, folder
+
+
+@pytest.mark.parametrize(("folder", "kept"), [("all", {1, 2, 3}), ("trash", {4})])
+def test_search_drops_junk_outbox_drafts_and_child_folder_hits(folder: str, kept: set[int]) -> None:
+    """#73 G10: the mailbox-wide answer holds hits of every folder; `all` and `trash` keep their own folders only. A
+    child folder (of the inbox, junk or deleted items) has an id the hub does not know: dropped for both."""
+    clock = FakeClock()
+    parents = [INBOX_ID, ARCHIVE_ID, SENT_ID, TRASH_ID, JUNK_ID, OUTBOX_ID, DRAFTS_ID, "CHILDFOLDER", None]
+    hits = [hit(n, NOW - timedelta(minutes=n), parentFolderId=parent) for n, parent in enumerate(parents, start=1)]
+    hits += [hit(20, NOW, INBOX_ID, isDraft=True), hit(21, NOW, TRASH_ID, isDraft=True)]
+    page = found(mailbox(searching(*hits), clock=clock), squery(swords("budget"), folder), clock)
+    assert {i.meta.message_id for i in page.items} == {f"m{n}@example.test" for n in kept}
+    assert (page.complete, page.truncated, page.incomplete) == (True, False, frozenset())  # dropped is not missing
+
+
+@pytest.mark.parametrize(("folder", "own"), [("all", INBOX_ID), ("trash", TRASH_ID)])
+@pytest.mark.parametrize("dropped", [JUNK_ID, OUTBOX_ID, "CHILDFOLDER"], ids=["junk", "outbox", "child"])
+def test_search_dropped_hits_count_toward_the_cap_in_all_and_trash(folder: str, own: str, dropped: str) -> None:
+    clock = FakeClock()
+    hits = [hit(n, NOW - timedelta(minutes=n), dropped if n < 60 else own) for n in range(100)]
+    page = found(mailbox(searching(*hits), clock=clock), squery(swords("budget"), folder, limit=50), clock)
+    assert (len(page.items), page.incomplete) == (40, {"result_cap"})
 
 
 def test_search_full_answer_sets_result_cap_and_short_answer_is_complete() -> None:

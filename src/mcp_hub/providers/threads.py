@@ -168,7 +168,8 @@ def _kept(
 def prepare_body(text: str, source: BodySource, *, subject: str | None, max_chars: int, fetch_cut: bool) -> ThreadBody:
     """A decoded (and HTML-converted) body: CRLF → LF and NBSP/U+202F → space, counted, quotes removed, kept.
 
-    `subject` is the raw subject (a forward keeps its header blocks); `fetch_cut` when the 64 KiB fetch cut it."""
+    `subject` is the raw subject (a forward keeps its header blocks); `fetch_cut` when the 64 KiB fetch or a Graph
+    body cap cut it."""
     normalised = _normalised(text)
     removed, mode = remove_quotes(normalised, subject=subject)
     return _kept(removed, source, mode, len(normalised), max_chars=max_chars, fetch_cut=fetch_cut)

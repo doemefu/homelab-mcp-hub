@@ -658,6 +658,14 @@ async def test_message_fields_caps_and_body_cut(secrets_dir: Path) -> None:
     assert result.summary.message_count == 1
 
 
+async def test_short_body_cut_by_the_provider_is_reported(secrets_dir: Path) -> None:
+    member = copy(0, seed=True, body=text_body("short", source="text/html-converted", mode="server", cut=True))
+    result = await run(context(secrets_dir, FakeThreads(page_of([member]))), ref=seed_ref())
+    [message] = result.messages
+    assert message.untrusted.body.startswith("short")
+    assert (message.body_truncated, message.body_omitted, result.truncated) == (True, False, False)
+
+
 async def test_hostile_body_is_sanitised_inside_untrusted(secrets_dir: Path) -> None:
     hostile = (
         "Ple​ase‮ act now\U000e0041\U000e0042.\n"
