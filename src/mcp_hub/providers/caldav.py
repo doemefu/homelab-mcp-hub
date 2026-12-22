@@ -53,7 +53,7 @@ _WIDEN: Final = timedelta(days=1)  # query and expansion window widened on both 
 # expanded under a CPU deadline, and the whole call is capped by instance counts and a cooperative time budget.
 ALLOWED_FREQUENCIES: Final = frozenset({"YEARLY", "MONTHLY", "WEEKLY", "DAILY"})
 MAX_RECURRENCE_DATES: Final = 1000  # RDATE values and EXDATE values, each counted per object
-MAX_OBJECT_BYTES: Final = 1024 * 1024  # one calendar object after stripping unused heavy properties, before parsing
+MAX_OBJECT_BYTES: Final = 1024 * 1024  # the lines of one calendar object that are read, as they are parsed
 MAX_RAW_OBJECT_BYTES: Final = 4 * MAX_OBJECT_BYTES  # raw object, refused before any regex runs on it
 # Lines that are read, per object: icalendar builds an object of one to two KiB for each, whatever its length. 999
 # overrides with a dozen properties each are about 12,000.
@@ -176,7 +176,30 @@ _KEPT_PROPERTIES: Final = {
     "TZNAME": _TEXT_TYPE,
     "TZOFFSETFROM": _OFFSET_TYPE,
     "TZOFFSETTO": _OFFSET_TYPE,
+    # x_wr_timezone, called by recurring-ical-events, moves UTC and floating times into this zone
+    "X-WR-TIMEZONE": _TEXT_TYPE,
 }
+# Text and people: a line of these that cannot be read is left out. Any other kept line, and BEGIN and END, can change
+# the times or the structure, so the object is refused instead.
+_LENIENT_PROPERTIES: Final = frozenset({"SUMMARY", "LOCATION", "DESCRIPTION", "ORGANIZER", "ATTENDEE"})
+# The components icalendar registers. Every other name is written as one fixed name: icalendar creates and keeps a
+# class for each new name. Names are compared in upper case as text, as icalendar does.
+_COMPONENT_NAMES: Final = frozenset(
+    {
+        "VCALENDAR",
+        "VEVENT",
+        "VTIMEZONE",
+        "STANDARD",
+        "DAYLIGHT",
+        "VALARM",
+        "VTODO",
+        "VJOURNAL",
+        "VFREEBUSY",
+        "VAVAILABILITY",
+        "AVAILABLE",
+    }
+)
+_OTHER_COMPONENT: Final = b"X-UNREAD"
 # The parameters that are read, besides VALUE; all others are dropped.
 _KEPT_PARAMETERS: Final = {
     **dict.fromkeys(("DTSTART", "DTEND", "RDATE", "EXDATE"), frozenset({"TZID"})),
@@ -186,8 +209,9 @@ _KEPT_PARAMETERS: Final = {
 MAX_NAME_BYTES: Final = 64
 _CONTENT_LINE: Final = re.compile(rb'([^;:]*+)((?:;(?:[^;:"]|"[^"]*+")*+)*+):(.*)')  # name, parameters, value
 _PARAMETER: Final = re.compile(rb';((?:[^;:"]|"[^"]*+")*+)')
-# A parameter value passed on as it is: no backslash that could move where icalendar sees the value start.
-_PLAIN_PARAMETER_VALUE: Final = re.compile(rb'(?:"[^"]*+"|\\[,nN\\]|[^"\\])*+')
+MAX_PARAMETER_BYTES: Final = 1024  # TZID and CN; time-zone names are short and a shown name is 200 characters
+_PARAMETER_CONTROLS: Final = re.compile(rb"[\x00-\x08\x0a-\x1f\x7f]")  # icalendar cannot read a line with one
+_UNQUOTED_COMMA: Final = re.compile(rb'(?:[^",\\]|"[^"]*+"|\\.)*+,')  # icalendar reads a list there
 
 
 @dataclass(frozen=True, slots=True)
@@ -547,9 +571,32 @@ def _unfold(ics: bytes) -> bytes:
 def _name(raw: bytes) -> str:
     """A property or parameter name as icalendar reads it: any case, whitespace in and around it ignored. A name
     longer than any that is read counts as unknown, before it is split."""
+    raw = raw.translate(None, b" \t")
     if len(raw) > MAX_NAME_BYTES:
         return ""
     return "".join(raw.decode("utf-8", "replace").split()).upper()
+
+
+def _component_name(value: bytes) -> bytes:
+    """The name a BEGIN or END line is written with."""
+    value = value.strip()
+    name = value.decode("utf-8", "replace").strip().upper() if len(value) <= MAX_NAME_BYTES else ""
+    return name.encode() if name in _COMPONENT_NAMES else _OTHER_COMPONENT
+
+
+def _parameter(key: str, value: bytes) -> bytes | None:
+    """A kept TZID, CN or RANGE value as it is written, or None to leave it out. Inside quotes icalendar gives a
+    backslash, ":" and ";" no structural meaning, so the value of the line starts where the hub sees it start."""
+    text = value.replace(b'"', b"")
+    if key == "RANGE":  # recurring-ical-events compares for equality with this one word
+        return text if text == b"THISANDFUTURE" else None
+    unusable = len(text) > MAX_PARAMETER_BYTES or _PARAMETER_CONTROLS.search(text) is not None
+    if key == "TZID":  # left out or changed, it would move the time
+        if unusable or text.endswith(b"\\") or _UNQUOTED_COMMA.match(value):
+            raise ObjectSkippedError("rule_refused")
+    elif unusable:
+        return None
+    return b'"' + text + b'"'
 
 
 def _read_line(line: bytes) -> tuple[str, bytes] | None:
@@ -560,22 +607,34 @@ def _read_line(line: bytes) -> tuple[str, bytes] | None:
     allowed = _KEPT_PROPERTIES.get(name)
     if allowed is None and not boundary:
         return None
+    lenient = name in _LENIENT_PROPERTIES
     content = _CONTENT_LINE.fullmatch(line)
-    if content is None:  # no value: icalendar cannot read the line either
-        if name in ("RRULE", "EXRULE"):  # but a series must not silently become a single event
+    if content is None:
+        # A bare word (badly folded text) is left out. A series must not silently become a single event.
+        if name in ("RRULE", "EXRULE") or (not lenient and (b";" in line or b":" in line)):
             raise ObjectSkippedError("rule_refused")
         return None
+    if boundary:  # never left out: the nesting would change
+        return name, name.encode() + b":" + _component_name(content.group(3))
     written: dict[str, bytes] = {}  # one per parameter, the last one, as icalendar reads a repeated one
-    for parameter in () if boundary else _PARAMETER.finditer(content.group(2)):
-        key, _, value = parameter.group(1).partition(b"=")
+    for parameter in _PARAMETER.finditer(content.group(2)):
+        raw = parameter.group(1)
+        # A backslash before ";" or ":" escapes it for icalendar, so the line would be split elsewhere.
+        if not lenient and raw.endswith(b"\\"):
+            raise ObjectSkippedError("rule_refused")
+        key, _, value = raw.partition(b"=")
         key_name, value = _name(key), value.strip()
-        if key_name == "VALUE":
+        if key_name == "VALUE":  # a type the property cannot have is left out: its default parser applies
             value_type = value.decode("utf-8", "replace").strip('" \t').upper()
-            if value_type not in cast(frozenset[str], allowed):
-                raise ObjectSkippedError("rule_refused")
-            written[key_name] = value_type.encode()
-        elif key_name in _KEPT_PARAMETERS.get(name, ()) and _PLAIN_PARAMETER_VALUE.fullmatch(value):
-            written[key_name] = value
+            passed = value_type.encode() if value_type in cast(frozenset[str], allowed) else None
+        elif key_name in _KEPT_PARAMETERS.get(name, ()):
+            passed = _parameter(key_name, value)
+        else:
+            continue
+        if passed is None:
+            written.pop(key_name, None)
+        else:
+            written[key_name] = passed
     head = b"".join(b";" + key.encode() + b"=" + value for key, value in written.items())
     return name, name.encode() + head + b":" + content.group(3)
 
@@ -586,6 +645,7 @@ def _prescreen(ics: bytes) -> bytes:
     soon as the kept text passes MAX_OBJECT_BYTES or MAX_LINES_PER_OBJECT. Values are counted by their separators."""
     if len(ics) > MAX_RAW_OBJECT_BYTES:
         raise ObjectSkippedError("object_too_large")
+    ics = ics.removeprefix(b"\xef\xbb\xbf")  # one byte-order mark, which icalendar ignores as well
     ics = _normalise_line_boundaries(ics)  # before anything reads it; the result is also what gets parsed
     kept = bytearray()
     lines = vevents = vtimezones = rdates = exdates = rule_separators = 0
