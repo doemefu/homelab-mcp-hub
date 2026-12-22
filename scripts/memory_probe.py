@@ -97,6 +97,7 @@ from mcp_hub.providers.imap import ImapMailbox
 from mcp_hub.providers.msidentity import GraphAccount
 from mcp_hub.registry import Account, load_registry
 from mcp_hub.tools import HubContext
+from mcp_hub.tools import common as common_module
 from mcp_hub.tools.calendar import GetEventsResult, run_get_events
 from mcp_hub.tools.mail import run_get_message, run_list_messages, run_list_unread
 from mcp_hub.tools.mail_search import run_search_messages
@@ -514,14 +515,15 @@ class ProbeFolder(FakeFolder):
 
 
 class Served:
-    """BODYSTRUCTUREs and body texts the fakes answered; the workers run in several threads."""
+    """Candidate rows, BODYSTRUCTUREs and body texts the fakes answered; the workers run in several threads."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self.structures = self.bodies = 0
+        self.candidates = self.structures = self.bodies = 0
 
-    def add(self, structures: int, bodies: int) -> None:
+    def add(self, candidates: int, structures: int, bodies: int) -> None:
         with self._lock:
+            self.candidates += candidates
             self.structures += structures
             self.bodies += bodies
 
@@ -532,13 +534,15 @@ SERVED = Served()
 class ProbeClient(FakeImapClient):
     def fetch(self, messages: str | Sequence[int], items: str | Sequence[str]) -> dict[int, dict[bytes, object]]:
         rows = super().fetch(messages, items)
-        structures = bodies = 0
+        candidates = structures = bodies = 0
         for uid, row in rows.items():
+            # pass 1 of the list pipeline asks for the date without the structure; the summaries of pass 2 ask for both
+            candidates += b"INTERNALDATE" in row and b"BODYSTRUCTURE" not in row
             if b"BODYSTRUCTURE" in row:
                 row[b"BODYSTRUCTURE"] = structure(uid)
                 structures += 1
             bodies += sum(k.startswith(b"BODY[") and b"HEADER" not in k and bool(v) for k, v in row.items())
-        SERVED.add(structures, bodies)
+        SERVED.add(candidates, structures, bodies)
         return rows
 
     def search(self, criteria: bytes) -> list[int]:
@@ -1017,6 +1021,9 @@ def search_graph_transport() -> httpx2.MockTransport:
 # A full round of the gate scenario returns exactly these get_events values; a call cut short returns others.
 GATE_CALENDAR, GATE_ACCOUNTS, GATE_CALENDARS = "nonascii-240k", 2, 10
 GATE_EVENTS, GATE_SKIPPED = 42, 0
+GATE_PARALLEL, GATE_STRUCTURE_PARTS = 2, 10_000
+GATE_REASONS = ("result_cap",)  # every folder is over its cap; any other reason means a folder or message was lost
+GATE_CANDIDATES = 15_000  # candidate rows of one search: 5,000 in each of inbox, sent and archive
 GATE_BUDGET = 70_000  # the largest allowed response budget: all 50 hits fit, so a missing one was never read
 
 
@@ -1026,6 +1033,7 @@ class SearchRound:
 
     searches: tuple[tuple[int, tuple[str, ...], tuple[str, ...]], ...]  # items, incomplete reasons, error codes
     calendar: tuple[int, int, int] | None  # get_events: items, skipped objects, account errors
+    candidates: int
     structures: int
     bodies: int
 
@@ -1050,10 +1058,12 @@ def gate_failures(rounds: Sequence[SearchRound], peak: str, events: str, *, max_
         if len(done.searches) != searches:
             failures.append(f"round {number}: {len(done.searches)} searches, expected {searches}")
         for items, reasons, errors in done.searches:
-            if items != SEARCH_CHOSEN or "time_limit" in reasons or errors:
+            if items != SEARCH_CHOSEN or reasons != GATE_REASONS or errors:
                 failures.append(
                     f"round {number}: a search returned {items} items, incomplete {reasons}, errors {errors}"
                 )
+        if done.candidates != searches * GATE_CANDIDATES:
+            failures.append(f"round {number}: {done.candidates} candidate rows, expected {searches * GATE_CANDIDATES}")
         if (done.structures, done.bodies) != (full, full):
             failures.append(f"round {number}: {done.structures} structures and {done.bodies} bodies, expected {full}")
         if done.calendar != (GATE_EVENTS, GATE_SKIPPED, 0):
@@ -1066,8 +1076,12 @@ def gate_failures(rounds: Sequence[SearchRound], peak: str, events: str, *, max_
 
 def scale_time_limits(factor: float) -> None:
     """The hub's time limits cut a call short on a slow CPU, which lowers the memory it needs; stretched limits make
-    the work the same on every machine. Not scaled: TOOL_TIMEOUT_SECONDS (60 s), bound as a default argument of
-    `gather_accounts`; a round that reaches it reports account errors, so the gate fails instead of passing."""
+    the work the same on every machine. This includes the tool timeout (TOOL_TIMEOUT_SECONDS), which is bound as the
+    default of `gather_accounts(deadline=...)` at import and is therefore scaled there."""
+    defaults = common_module.gather_accounts.__kwdefaults__
+    if defaults is None:
+        raise SystemExit("gather_accounts has no default deadline to scale")
+    defaults["deadline"] *= factor
     deadline_module.SOFT_STOP_SECONDS *= factor
     base_module.PROVIDER_TIMEOUT_SECONDS *= factor
     imap_module.BODY_RESERVE_SECONDS *= factor  # imported by name: its own binding
@@ -1084,7 +1098,7 @@ async def search_call(
     notes: list[str] = []
     searches: list[tuple[int, tuple[str, ...], tuple[str, ...]]] = []
     calendar: list[tuple[int, int, int]] = []
-    structures, bodies = SERVED.structures, SERVED.bodies
+    candidates, structures, bodies = SERVED.candidates, SERVED.structures, SERVED.bodies
 
     async def search(account: str) -> None:
         result, _, outcome = await run_search_messages(
@@ -1121,6 +1135,7 @@ async def search_call(
     return notes, SearchRound(
         tuple(searches),
         calendar[0] if calendar else None,
+        SERVED.candidates - candidates,
         SERVED.structures - structures,
         SERVED.bodies - bodies,
     )
@@ -1288,25 +1303,31 @@ def main() -> None:
     )
     parser.add_argument("--long-from", action="store_true", help="search: bulk hits with an 8 KiB From (CPU heavy)")
     parser.add_argument(
-        "--time-scale", type=float, default=1.0, help="multiply the hub's time limits, so a slow CPU does the same work"
+        "--time-scale",
+        type=float,
+        default=1.0,
+        help="multiply the hub's time limits, so a slow CPU does the same work; meant for the search scenario",
     )
     parser.add_argument(
         "--max-peak-mib",
         type=int,
-        help="memory gate for `--scenario search --accounts 2 --with-calendar nonascii-240k`: exit 1 above this cgroup "
-        "peak, on an oom_kill, or when a round did less than the full work",
+        help="memory gate for `--scenario search --accounts 2 --parallel 2 --with-calendar nonascii-240k`: exit 1 "
+        "above this cgroup peak, on an oom_kill, or when a round did less than the full work",
     )
     args = parser.parse_args()
     if min(args.calls, args.accounts, args.parallel) < 1:
         parser.error("--calls, --accounts and --parallel must be at least 1")
     if not args.time_scale > 0:
         parser.error("--time-scale must be above 0")
-    gate = (args.scenario, args.with_calendar, args.accounts, args.calendars)
-    if args.max_peak_mib is not None and gate != ("search", GATE_CALENDAR, GATE_ACCOUNTS, GATE_CALENDARS):
-        parser.error(
-            f"--max-peak-mib needs --scenario search --with-calendar {GATE_CALENDAR} --accounts {GATE_ACCOUNTS} "
-            f"--calendars {GATE_CALENDARS}"
-        )
+    if args.max_peak_mib is not None:
+        load = (args.scenario, args.with_calendar, args.accounts, args.parallel, args.calendars, args.structure_parts)
+        full = ("search", GATE_CALENDAR, GATE_ACCOUNTS, GATE_PARALLEL, GATE_CALENDARS, GATE_STRUCTURE_PARTS)
+        if load != full or args.summary_chunk is not None or args.long_from:
+            parser.error(
+                f"--max-peak-mib needs --scenario search --with-calendar {GATE_CALENDAR} --accounts {GATE_ACCOUNTS} "
+                f"--parallel {GATE_PARALLEL} --calendars {GATE_CALENDARS} --structure-parts {GATE_STRUCTURE_PARTS}, "
+                "without --summary-chunk and --long-from"
+            )
     scale_time_limits(args.time_scale)
     if args.summary_chunk is not None:
         imap_module.SUMMARY_STRUCTURE_CHUNK_UIDS = args.summary_chunk

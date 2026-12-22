@@ -14,6 +14,7 @@ import pytest
 from mcp_hub.providers import base, caldav, deadline, imap, imap_thread
 from mcp_hub.providers.graph import MAX_LIST_RESPONSE_BYTES
 from mcp_hub.providers.imap_session import MAX_SEARCH_CANDIDATES
+from mcp_hub.tools import common
 from mcp_hub.tools.common import parse_timestamp
 from mcp_hub.tools.mail import window_start
 
@@ -113,8 +114,11 @@ MIB = 2**20
 EVENTS = "low 0, high 0, max 0, oom 0, oom_kill 0, oom_group_kill 0"
 
 
+FULL: tuple[int, tuple[str, ...], tuple[str, ...]] = (50, ("result_cap",), ())
+
+
 def _round(probe: ModuleType, **changes: Any) -> Any:
-    full = {"searches": ((50, ("result_cap",), ()),) * 4, "calendar": (42, 0, 0), "structures": 200, "bodies": 200}
+    full = {"searches": (FULL,) * 4, "calendar": (42, 0, 0), "candidates": 60_000, "structures": 200, "bodies": 200}
     return probe.SearchRound(**(full | changes))
 
 
@@ -147,10 +151,14 @@ def test_gate_fails_on_the_memory_figures(probe: ModuleType, peak: str, events: 
 @pytest.mark.parametrize(
     "changes",
     [
-        {"searches": ((50, (), ()),) * 3 + ((49, (), ()),)},
-        {"searches": ((50, (), ()),) * 3 + ((50, ("time_limit",), ()),)},
-        {"searches": ((50, (), ()),) * 3 + ((50, (), ("upstream_timeout",)),)},
-        {"searches": ((50, (), ()),) * 3},
+        {"searches": (FULL,) * 3 + ((49, ("result_cap",), ()),)},
+        {"searches": (FULL,) * 3 + ((50, ("result_cap", "time_limit"), ()),)},
+        {"searches": (FULL,) * 3 + ((50, ("result_cap", "search_refused"), ()),)},
+        {"searches": (FULL,) * 3 + ((50, ("changed_during_call", "result_cap"), ()),)},
+        {"searches": (FULL,) * 3 + ((50, (), ()),)},
+        {"searches": (FULL,) * 3 + ((50, ("result_cap",), ("upstream_timeout",)),)},
+        {"searches": (FULL,) * 3},
+        {"candidates": 55_000},
         {"structures": 198},
         {"bodies": 198},
         {"calendar": None},
@@ -161,8 +169,12 @@ def test_gate_fails_on_the_memory_figures(probe: ModuleType, peak: str, events: 
     ids=[
         "items",
         "time-limit",
+        "folder-refused",
+        "changed",
+        "no-cap",
         "account-error",
         "search-missing",
+        "candidates",
         "structures",
         "bodies",
         "calendar-missing",
@@ -179,33 +191,96 @@ def test_gate_fails_without_a_round(probe: ModuleType) -> None:
     assert probe.gate_failures([], str(MIB), EVENTS, max_mib=290, searches=4) == ["no round ran"]
 
 
+GATE_ARGUMENTS = {
+    "--scenario": "search",
+    "--accounts": "2",
+    "--parallel": "2",
+    "--with-calendar": "nonascii-240k",
+    "--calls": "3",
+    "--time-scale": "10",
+    "--max-peak-mib": "290",
+}
+
+
+def _argv(changes: dict[str, str | None]) -> list[str]:
+    """The arguments of the CI step with `changes`; None drops an option, "" is a flag without a value."""
+    merged = GATE_ARGUMENTS | changes
+    return ["memory_probe.py", *(part for k, v in merged.items() if v is not None for part in (k, v) if part)]
+
+
 @pytest.mark.parametrize(
-    "arguments",
+    "changes",
     [
-        ["--calls", "0"],
-        ["--accounts", "0"],
-        ["--parallel", "0"],
-        ["--time-scale", "0"],
-        ["--accounts", "1", "--max-peak-mib", "290"],
-        ["--accounts", "2", "--max-peak-mib", "290"],  # without the calendar scenario
+        {"--calls": "0"},
+        {"--time-scale": "0"},
+        {"--accounts": "0", "--max-peak-mib": None},
+        {"--parallel": "0", "--max-peak-mib": None},
+        {"--scenario": "search-graph"},
+        {"--with-calendar": None},
+        {"--with-calendar": "dense"},
+        {"--accounts": "1"},
+        {"--parallel": "1"},
+        {"--calendars": "9"},
+        {"--structure-parts": "9999"},
+        {"--summary-chunk": "2"},
+        {"--long-from": ""},
     ],
+    ids=lambda changes: " ".join(f"{k}={v}" for k, v in changes.items()),
 )
 def test_arguments_that_would_measure_too_little_are_refused(
-    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, arguments: list[str]
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, changes: dict[str, str | None]
 ) -> None:
-    monkeypatch.setattr("sys.argv", ["memory_probe.py", "--scenario", "search", *arguments])
+    monkeypatch.setattr(probe, "search_main", lambda args: pytest.fail("the arguments were accepted"))
+    monkeypatch.setattr("sys.argv", _argv(changes))
     with pytest.raises(SystemExit) as stopped:
         probe.main()
     assert stopped.value.code == 2
 
 
-def test_served_structures_and_bodies_are_counted(probe: ModuleType) -> None:
+@pytest.mark.parametrize(
+    ("peak", "changes", "code"),
+    [
+        (290 * MIB, {}, None),
+        (290 * MIB + 1, {}, 1),
+        (241 * MIB, {"bodies": 199}, 1),
+    ],
+    ids=["good", "above", "short-round"],
+)
+def test_main_applies_the_gate(
+    probe: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    peak: int,
+    changes: dict[str, Any],
+    code: int | None,
+) -> None:
+    async def search_call(*_: object) -> tuple[list[str], Any]:
+        return ["stub"], _round(probe, **changes)
+
+    scaled: list[float] = []
+    monkeypatch.setattr(probe, "scale_time_limits", scaled.append)
+    monkeypatch.setattr(probe, "search_call", search_call)
+    monkeypatch.setattr(probe, "cgroup", {"memory.peak": str(peak), "memory.events": EVENTS}.__getitem__)
+    monkeypatch.setattr("sys.argv", _argv({}))
+    if code is None:
+        probe.main()
+    else:
+        with pytest.raises(SystemExit) as stopped:
+            probe.main()
+        assert stopped.value.code == code
+    assert ("memory gate: passed" in capsys.readouterr().out) is (code is None)
+    assert scaled == [10.0]
+
+
+def test_served_candidates_structures_and_bodies_are_counted(probe: ModuleType) -> None:
     client = probe.search_server().client()
     client.select_folder("INBOX", readonly=True)
-    structures, bodies = probe.SERVED.structures, probe.SERVED.bodies
+    candidates, structures, bodies = probe.SERVED.candidates, probe.SERVED.structures, probe.SERVED.bodies
     uids = [probe.SEARCH_HITS - 1, probe.SEARCH_HITS]
-    client.fetch(uids, ["BODYSTRUCTURE", "BODY.PEEK[HEADER.FIELDS (SUBJECT)]<0.2048>"])
+    client.fetch(uids, ["INTERNALDATE", "FLAGS"])
+    client.fetch(uids, ["INTERNALDATE", "BODYSTRUCTURE", "BODY.PEEK[HEADER.FIELDS (SUBJECT)]<0.2048>"])
     client.fetch(uids, ["BODY.PEEK[1]<0.4096>"])
+    assert probe.SERVED.candidates - candidates == 2
     assert (probe.SERVED.structures - structures, probe.SERVED.bodies - bodies) == (2, 2)
 
 
@@ -220,6 +295,9 @@ def test_time_scale_reaches_the_values_the_hub_uses(probe: ModuleType, monkeypat
         (caldav, "OBJECT_CPU_SECONDS"),
     ):
         monkeypatch.setattr(module, name, getattr(module, name))  # restored after the test
+    defaults = common.gather_accounts.__kwdefaults__
+    assert defaults is not None
+    monkeypatch.setitem(defaults, "deadline", defaults["deadline"])
     probe.scale_time_limits(10)
     call = deadline.CallDeadline.start(lambda: 0.0)
     assert (call.soft_seconds, call.hard_seconds) == (160.0, 200.0)
@@ -229,3 +307,4 @@ def test_time_scale_reaches_the_values_the_hub_uses(probe: ModuleType, monkeypat
         assert mailbox._reserve_spent() is spent
     assert probe.source("icloud", "nonascii-240k", 1)._timeout == 200.0
     assert (caldav.EXPANSION_BUDGET_SECONDS, caldav.OBJECT_CPU_SECONDS) == (50.0, 40.0)
+    assert defaults["deadline"] == 600.0
