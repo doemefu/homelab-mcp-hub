@@ -381,7 +381,7 @@ def test_long_rule_lines_are_refused_before_parsing(raw: bytes, parsed: list[str
 def test_rule_lines_up_to_the_comma_limit_are_parsed() -> None:
     days = ",".join(map(str, range(1, 367)))
     run(obj(f"RRULE:FREQ=YEARLY;BYYEARDAY={days}"))
-    assert caldav._prescreen(obj(f"RRULE:FREQ=YEARLY;BYSETPOS={values(5125)}"))  # 5,124 commas
+    assert caldav._prescreen(obj(f"RRULE:FREQ=YEARLY;BYSETPOS={values(5124)}"))  # 5,123 commas and one semicolon
     run(obj("SUMMARY:" + values(6000)))  # only rule lines count
 
 

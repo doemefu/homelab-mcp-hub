@@ -428,7 +428,7 @@ def series_with_overrides(
 
 def padded(size: int) -> bytes:
     raw = obj()
-    filler = b"DESCRIPTION:" + b"x" * (size - len(raw) - len(b"DESCRIPTION:\r\n")) + b"\r\n"
+    filler = b"DESCRIPTION:" + b"x" * (size - len(caldav._prescreen(raw)) - len(b"DESCRIPTION:\r\n")) + b"\r\n"
     return raw.replace(b"END:VEVENT", filler + b"END:VEVENT")
 
 
@@ -778,7 +778,7 @@ def test_blank_line_folds_do_not_blow_up_the_unfold() -> None:
 
 def test_many_short_lines_are_refused_without_materialising_them() -> None:
     # Review 19 C2: splitting 800,000 short lines into a list cost +127 MB before the size check.
-    raw = obj(uid="short@example.test").replace(b"END:VEVENT", b"X-A:1\r\n" * 550_000 + b"END:VEVENT")
+    raw = obj(uid="short@example.test").replace(b"END:VEVENT", b"UID:1\r\n" * 550_000 + b"END:VEVENT")
     assert caldav.MAX_OBJECT_BYTES < len(raw) <= 4 * caldav.MAX_OBJECT_BYTES
     with pytest.raises(ObjectSkippedError) as caught:
         run(raw)
@@ -808,5 +808,6 @@ def test_the_prescreen_unfolds_exactly_like_icalendar(name: str) -> None:
     folded = raw.replace(b"SUMMARY:", b"SUMMARY:fol\r\n\r\n ded \r\n\t", 1)
     for text in (raw, folded):
         ours = [line for line in caldav._prescreen(text).split(b"\r\n") if line]
-        theirs = [line.encode() for line in UFOLD.sub("", text.decode()).splitlines() if line]
+        unfolded = [line.encode() for line in UFOLD.sub("", text.decode()).splitlines() if line]
+        theirs = [found[1] for found in map(caldav._read_line, unfolded) if found]  # the lines that are read
         assert ours == theirs

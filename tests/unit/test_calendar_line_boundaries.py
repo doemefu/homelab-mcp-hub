@@ -77,9 +77,9 @@ def test_the_set_is_every_line_boundary_python_knows_besides_cr_and_lf() -> None
 
 
 PLACES = {
-    "zone-property": lambda sep: obj(comment=f"COMMENT:x{sep}{SMUGGLED}"),
-    "zone-folded-line": lambda sep: obj(comment=f"COMMENT:x\r\n {sep}{SMUGGLED}"),
-    "zone-quoted-parameter": lambda sep: obj(comment=f'COMMENT;X-A="a{sep}{SMUGGLED}":x'),
+    "zone-property": lambda sep: obj(comment=f"TZNAME:x{sep}{SMUGGLED}"),
+    "zone-folded-line": lambda sep: obj(comment=f"TZNAME:x\r\n {sep}{SMUGGLED}"),
+    "zone-quoted-parameter": lambda sep: obj(comment=f'TZNAME;X-A="a{sep}{SMUGGLED}":x'),
     "zone-name": lambda sep: obj(comment=f"TZNAME:CET{sep}{SMUGGLED}"),
 }
 
@@ -125,13 +125,12 @@ def test_the_guard_refuses_g1_without_normalisation(
 
 
 @pytest.mark.parametrize("sep", SEPARATORS, ids=[f"U+{ord(c):04X}" for c in SEPARATORS])
-def test_without_normalisation_icalendar_refuses_a_separator_in_a_quoted_parameter(
+def test_without_normalisation_a_separator_in_an_unread_parameter_is_dropped_with_it(
     sep: str, monkeypatch: pytest.MonkeyPatch, parsed_rules: list[str]
 ) -> None:
     monkeypatch.setattr(caldav, "_normalise_line_boundaries", lambda ics: ics)  # layer 1 off
-    # icalendar refuses the parameter, or dateutil's tzical the half line: the object is skipped as unparseable.
-    with pytest.raises(ValueError, match=r"parameter|unpack"):
-        run(PLACES["zone-quoted-parameter"](sep))
+    assert run(PLACES["zone-quoted-parameter"](sep))
+    assert parsed_rules  # the zone was built
     assert not smuggled(parsed_rules)
 
 

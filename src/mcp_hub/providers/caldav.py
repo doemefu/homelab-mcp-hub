@@ -55,6 +55,12 @@ ALLOWED_FREQUENCIES: Final = frozenset({"YEARLY", "MONTHLY", "WEEKLY", "DAILY"})
 MAX_RECURRENCE_DATES: Final = 1000  # RDATE values and EXDATE values, each counted per object
 MAX_OBJECT_BYTES: Final = 1024 * 1024  # one calendar object after stripping unused heavy properties, before parsing
 MAX_RAW_OBJECT_BYTES: Final = 4 * MAX_OBJECT_BYTES  # raw object, refused before any regex runs on it
+# Lines that are read, per object: icalendar builds an object of one to two KiB for each, whatever its length. 999
+# overrides with a dozen properties each are about 12,000.
+MAX_LINES_PER_OBJECT: Final = 20_000
+# Lines inside VTIMEZONEs cost more: icalendar may parse the object twice, and each zone is written out and read again.
+# 1,000 zone sub-components of six or seven lines fit.
+MAX_ZONE_LINES: Final = 8_000
 MAX_COMPONENTS_PER_OBJECT: Final = 1000  # VEVENT components (master and overrides) per object
 MAX_TIMEZONES_PER_OBJECT: Final = 20  # VTIMEZONE components per object (real objects carry one to three)
 _ORDINAL_DAY: Final = re.compile(r"^\s*[+-]?\d")  # BYDAY entry with an ordinal, e.g. 1MO, -1FR
@@ -95,9 +101,9 @@ RFC5545_RULE_PARTS: Final = frozenset(
         "WKST",
     }
 )
-# icalendar parses and serialises every listed value before a part can be counted, so the commas of all RRULE and EXRULE
-# lines of one object are limited before parsing: every part of one rule at its longest.
-MAX_RULE_COMMAS: Final = len(RFC5545_RULE_PARTS) * MAX_RULE_PART_VALUES
+# icalendar parses and serialises every listed value before a part can be counted, so the commas and semicolons of all
+# RRULE and EXRULE lines of one object are limited before parsing: every part of one rule at its longest.
+MAX_RULE_SEPARATORS: Final = len(RFC5545_RULE_PARTS) * MAX_RULE_PART_VALUES
 _PARTS_NOT_ALLOWED: Final = {
     "DAILY": frozenset({"BYWEEKNO", "BYYEARDAY"}),
     "WEEKLY": frozenset({"BYWEEKNO", "BYYEARDAY", "BYMONTHDAY"}),
@@ -131,21 +137,57 @@ _RECURRING_SEARCH: Final = re.compile(rb"(?im)^(?:RRULE|RDATE)[;:]")
 # Parameters may be quoted and contain ":" or ";" (icalendar splits at the first unquoted colon).
 _BEGIN_VEVENT: Final = re.compile(rb'(?i)^BEGIN(?:;(?:[^;:"]|"[^"]*+")*+)*+:VEVENT[ \t]*$')
 _BEGIN_VTIMEZONE: Final = re.compile(rb'(?i)^BEGIN(?:;(?:[^;:"]|"[^"]*+")*+)*+:VTIMEZONE[ \t]*$')
-_DATE_LINE: Final = re.compile(rb"(?i)^(RDATE|EXDATE)[;:]")
 # Characters str.splitlines() treats as line boundaries besides CR and LF (review of PR #15, G1). The hub and icalendar
 # split lines on CR/LF only, dateutil's tzical with str.splitlines(): such a character inside a value would be one
 # line to the screens and two to dateutil. Calendar data is UTF-8 (encoded from the XML text), so each is one fixed
 # byte sequence; a test derives the set from Python itself.
 LINE_BOUNDARIES: Final = "".join(map(chr, (0x0B, 0x0C, 0x1C, 0x1D, 0x1E, 0x85, 0x2028, 0x2029)))
-_LINE_BOUNDARY: Final = re.compile(b"|".join(re.escape(c.encode()) for c in LINE_BOUNDARIES))
+_LINE_BOUNDARIES_UTF8: Final = tuple(c.encode() for c in LINE_BOUNDARIES)
 _PROPERTY_NAME: Final = re.compile(rb"[^;:]*")
 _PROPERTY_VALUE: Final = re.compile(rb'[^;:]*(?:;(?:[^;:"]|"[^"]*+")*+)*+:(.*)')  # after the first unquoted colon
 _ZONE_START: Final = re.compile(rb"\s*(\d{4})(\d{2})(\d{2})")
-# Properties the hub never reads: HTML alternative descriptions and inline (base64/binary) attachments; URL
-# attachments stay. Dropped before the size check and before parsing (spec 080 rev. 4.5 D62).
-_ALT_DESC: Final = re.compile(rb"(?i)^X-ALT-DESC[;:]")
-_ATTACH_PARAMS: Final = re.compile(rb'(?i)^ATTACH((?:;(?:[^;:"]|"[^"]*")*)*):')
-_INLINE_DATA: Final = re.compile(rb'(?i);(?:ENCODING="?BASE64|VALUE="?BINARY)\b')
+# icalendar builds an object for every property and parameter, and the VALUE parameter chooses its parser: a long value
+# list costs memory far above the object's size, which the CPU deadline does not bound. So only the properties the hub,
+# recurring-ical-events or the time-zone builder read are parsed, each with these VALUE types at most.
+_DATE_TYPES: Final = frozenset({"DATE", "DATE-TIME"})
+_TEXT_TYPE: Final = frozenset({"TEXT"})
+_ADDRESS_TYPE: Final = frozenset({"CAL-ADDRESS"})
+_OFFSET_TYPE: Final = frozenset({"UTC-OFFSET"})
+_RULE_TYPE: Final = frozenset({"RECUR"})
+_KEPT_PROPERTIES: Final = {
+    "CALSCALE": _TEXT_TYPE,  # recurring-ical-events refuses a non-Gregorian calendar
+    "UID": _TEXT_TYPE,
+    "DTSTART": _DATE_TYPES,
+    "DTEND": _DATE_TYPES,
+    "RECURRENCE-ID": _DATE_TYPES,
+    "DURATION": frozenset({"DURATION"}),
+    "RRULE": _RULE_TYPE,
+    "EXRULE": _RULE_TYPE,  # kept so that it is refused
+    "RDATE": _DATE_TYPES | {"PERIOD"},
+    "EXDATE": _DATE_TYPES,
+    "SEQUENCE": frozenset({"INTEGER"}),
+    "STATUS": _TEXT_TYPE,
+    "SUMMARY": _TEXT_TYPE,
+    "LOCATION": _TEXT_TYPE,
+    "DESCRIPTION": _TEXT_TYPE,
+    "ORGANIZER": _ADDRESS_TYPE,
+    "ATTENDEE": _ADDRESS_TYPE,  # counted
+    "TZID": _TEXT_TYPE,
+    "TZNAME": _TEXT_TYPE,
+    "TZOFFSETFROM": _OFFSET_TYPE,
+    "TZOFFSETTO": _OFFSET_TYPE,
+}
+# The parameters that are read, besides VALUE; all others are dropped.
+_KEPT_PARAMETERS: Final = {
+    **dict.fromkeys(("DTSTART", "DTEND", "RDATE", "EXDATE"), frozenset({"TZID"})),
+    "RECURRENCE-ID": frozenset({"TZID", "RANGE"}),
+    "ORGANIZER": frozenset({"CN"}),
+}
+MAX_NAME_BYTES: Final = 64
+_CONTENT_LINE: Final = re.compile(rb'([^;:]*+)((?:;(?:[^;:"]|"[^"]*+")*+)*+):(.*)')  # name, parameters, value
+_PARAMETER: Final = re.compile(rb';((?:[^;:"]|"[^"]*+")*+)')
+# A parameter value passed on as it is: no backslash that could move where icalendar sees the value start.
+_PLAIN_PARAMETER_VALUE: Final = re.compile(rb'(?:"[^"]*+"|\\[,nN\\]|[^"\\])*+')
 
 
 @dataclass(frozen=True, slots=True)
@@ -485,59 +527,92 @@ def _date_count(component: icalendar.cal.Component, name: str) -> int:
     return sum(len(getattr(value, "dts", [value])) for value in _values(component.get(name)))
 
 
-def _unused(line: bytes) -> bool:
-    if _ALT_DESC.match(line):
-        return True
-    attach = _ATTACH_PARAMS.match(line)
-    return attach is not None and _INLINE_DATA.search(attach.group(1)) is not None
-
-
 def _normalise_line_boundaries(ics: bytes) -> bytes:
     """Every LINE_BOUNDARIES character replaced by a space (review of PR #15, G1)."""
-    return _LINE_BOUNDARY.sub(b" ", ics)
+    for boundary in _LINE_BOUNDARIES_UTF8:  # not re.sub: it keeps a piece per match, about 90 bytes each
+        ics = ics.replace(boundary, b" ")
+    return ics
 
 
-def _is_rule_line(line: bytes) -> bool:
-    """RRULE or EXRULE in any spelling icalendar accepts: it ignores case and whitespace in and around a name."""
-    name = cast(re.Match[bytes], _PROPERTY_NAME.match(line)).group(0).decode("utf-8", "replace")
-    return "".join(name.split()).upper() in ("RRULE", "EXRULE")
+def _unfold(ics: bytes) -> bytes:
+    """The text with folded lines joined; written into one buffer, for the same reason."""
+    unfolded, view, done = bytearray(), memoryview(ics), 0
+    for fold in _UNFOLD.finditer(ics):
+        unfolded += view[done : fold.start()]
+        done = fold.end()
+    unfolded += view[done:]
+    return bytes(unfolded)
+
+
+def _name(raw: bytes) -> str:
+    """A property or parameter name as icalendar reads it: any case, whitespace in and around it ignored. A name
+    longer than any that is read counts as unknown, before it is split."""
+    if len(raw) > MAX_NAME_BYTES:
+        return ""
+    return "".join(raw.decode("utf-8", "replace").split()).upper()
+
+
+def _read_line(line: bytes) -> tuple[str, bytes] | None:
+    """(name, the line as it is parsed) for a line that is read, else None. The line is written anew with a plain name
+    and only the parameters that are read, so the screens and the parsers cannot read it differently."""
+    name = _name(cast(re.Match[bytes], _PROPERTY_NAME.match(line)).group(0))
+    boundary = name in ("BEGIN", "END")
+    allowed = _KEPT_PROPERTIES.get(name)
+    if allowed is None and not boundary:
+        return None
+    content = _CONTENT_LINE.fullmatch(line)
+    if content is None:  # no value: icalendar cannot read the line either
+        if name in ("RRULE", "EXRULE"):  # but a series must not silently become a single event
+            raise ObjectSkippedError("rule_refused")
+        return None
+    written: dict[str, bytes] = {}  # one per parameter, the last one, as icalendar reads a repeated one
+    for parameter in () if boundary else _PARAMETER.finditer(content.group(2)):
+        key, _, value = parameter.group(1).partition(b"=")
+        key_name, value = _name(key), value.strip()
+        if key_name == "VALUE":
+            value_type = value.decode("utf-8", "replace").strip('" \t').upper()
+            if value_type not in cast(frozenset[str], allowed):
+                raise ObjectSkippedError("rule_refused")
+            written[key_name] = value_type.encode()
+        elif key_name in _KEPT_PARAMETERS.get(name, ()) and _PLAIN_PARAMETER_VALUE.fullmatch(value):
+            written[key_name] = value
+    head = b"".join(b";" + key.encode() + b"=" + value for key, value in written.items())
+    return name, name.encode() + head + b":" + content.group(3)
 
 
 def _prescreen(ics: bytes) -> bytes:
-    """Cheap checks on the object before icalendar parses it (spec 080 rev. 4.5 D62 A); returns the unfolded text
-    without the properties the hub never reads, which is what gets parsed. Lines are processed one at a time and the
-    work stops as soon as the kept text passes MAX_OBJECT_BYTES. Values are counted by their separators; a comma
-    inside a parameter only makes a count larger (refuses earlier)."""
+    """Cheap checks on the object before icalendar parses it (spec 080 rev. 4.5 D62 A); returns the unfolded text of
+    the properties that are read, which is what gets parsed. Lines are processed one at a time and the work stops as
+    soon as the kept text passes MAX_OBJECT_BYTES or MAX_LINES_PER_OBJECT. Values are counted by their separators."""
     if len(ics) > MAX_RAW_OBJECT_BYTES:
         raise ObjectSkippedError("object_too_large")
     ics = _normalise_line_boundaries(ics)  # before anything reads it; the result is also what gets parsed
     kept = bytearray()
-    vevents = vtimezones = rdates = exdates = rule_commas = 0
-    for match in _LINE.finditer(_UNFOLD.sub(b"", ics)):
-        line = match.group(0)
-        if _unused(line):
+    lines = vevents = vtimezones = rdates = exdates = rule_separators = 0
+    for match in _LINE.finditer(_unfold(ics)):
+        found = _read_line(match.group(0))
+        if found is None:
             continue
+        name, line = found
         kept += line + b"\r\n"
-        if len(kept) > MAX_OBJECT_BYTES:
+        lines += 1
+        if len(kept) > MAX_OBJECT_BYTES or lines > MAX_LINES_PER_OBJECT:
             raise ObjectSkippedError("object_too_large")
-        commas = line.count(b",")
-        if commas and _is_rule_line(line):
-            rule_commas += commas
         if _BEGIN_VEVENT.match(line):
             vevents += 1
         elif _BEGIN_VTIMEZONE.match(line):
             vtimezones += 1
-        elif found := _DATE_LINE.match(line):
-            values = commas + 1
-            if found.group(1).upper() == b"RDATE":
-                rdates += values
-            else:
-                exdates += values
+        elif name == "RDATE":
+            rdates += line.count(b",") + 1
+        elif name == "EXDATE":
+            exdates += line.count(b",") + 1
+        elif name in ("RRULE", "EXRULE"):
+            rule_separators += line.count(b",") + line.count(b";")
     if vevents > MAX_COMPONENTS_PER_OBJECT or vtimezones > MAX_TIMEZONES_PER_OBJECT:
         raise ObjectSkippedError("too_many_components")
     if max(rdates, exdates) > MAX_RECURRENCE_DATES:
         raise ObjectSkippedError("too_many_dates")
-    if rule_commas > MAX_RULE_COMMAS:
+    if rule_separators > MAX_RULE_SEPARATORS:
         raise ObjectSkippedError("rule_refused")
     return bytes(kept)
 
@@ -652,13 +727,17 @@ def _screen_zones(text: bytes) -> set[tuple[str, ...]]:
     approved: set[tuple[str, ...]] = set()
     open_components: list[_ZoneComponent] = []  # the VTIMEZONE itself, then the components nested in it
     closed: list[_ZoneComponent] = []
-    sub_components = rdates = 0
+    sub_components = rdates = zone_lines = 0
     for match in _LINE.finditer(text):
         line = match.group(0)
         if not open_components:
             if _BEGIN_VTIMEZONE.match(line):
                 open_components, closed, rdates = [_ZoneComponent()], [], 0
+                zone_lines += 1
             continue
+        zone_lines += 1
+        if zone_lines > MAX_ZONE_LINES:
+            raise ObjectSkippedError("object_too_large")
         name = cast(re.Match[bytes], _PROPERTY_NAME.match(line)).group(0).strip().upper()
         if name == b"BEGIN":
             open_components.append(_ZoneComponent())
@@ -994,7 +1073,7 @@ def _recurring(ics: bytes) -> bool:
     appears inside a text value merely moves that object back."""
     if len(ics) > MAX_RAW_OBJECT_BYTES:
         return False  # refused by the pre-screen anyway; no regex on it
-    return _RECURRING_SEARCH.search(_UNFOLD.sub(b"", ics)) is not None
+    return _RECURRING_SEARCH.search(_unfold(ics)) is not None
 
 
 def _instances(
