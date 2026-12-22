@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import icalendar
 import pytest
 from dateutil.rrule import rrulestr
+from recurring_ical_events.constants import NEGATIVE_RRULE_COUNT_REGEX
 
 from mcp_hub.providers import caldav
 from mcp_hub.providers.caldav import MAX_ITERATED_OCCURRENCES, ObjectSkippedError, expand, iteration_bound
@@ -143,6 +144,23 @@ def test_byday_bounds(rule: str, start: date, most: int) -> None:
     assert iteration_bound(icalendar.vRecur.from_ical(rule), start, WINDOW_END) <= most
 
 
+@pytest.mark.parametrize("count", ["0", "-1", "-5000"])
+def test_a_non_positive_count_does_not_cap_the_bound(count: str, expander_calls: list[int]) -> None:
+    # The library drops COUNT=-n, so dateutil iterates up to the window as if it were absent.
+    rule, start = "FREQ=DAILY;BYHOUR=7,19", date(2020, 1, 1)
+    without = iteration_bound(icalendar.vRecur.from_ical(rule), start, WINDOW_END)
+    assert iteration_bound(icalendar.vRecur.from_ical(f"{rule};COUNT={count}"), start, WINDOW_END) == without
+    with pytest.raises(ObjectSkippedError) as caught:
+        run(obj(f"FREQ=DAILY;BYHOUR={HOURS};COUNT={count}", "19000101T000000Z"))
+    assert caught.value.reason == "rule_refused"
+    assert expander_calls == []
+
+
+def test_the_bound_counts_minute_lists() -> None:
+    rule = icalendar.vRecur.from_ical("FREQ=DAILY;BYHOUR=9,14;BYMINUTE=0,15,30")
+    assert iteration_bound(rule, date(2026, 11, 1), date(2026, 11, 10)) == 10 * 2 * 3
+
+
 def test_the_bound_for_apple_birthdays_is_small() -> None:
     [component] = icalendar.Calendar.from_ical(ics.load("apple-birthday.ics")).walk("VEVENT")
     bound = iteration_bound(component["RRULE"], date(1604, 3, 15), WINDOW_END)
@@ -153,7 +171,7 @@ def _values_for(rng: random.Random, part: str) -> str:
     days = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
     pick = {
         "BYSECOND": lambda: [str(rng.randint(0, 59))],
-        "BYMINUTE": lambda: [str(rng.randint(0, 59))],
+        "BYMINUTE": lambda: [str(rng.randint(0, 59)) for _ in range(rng.choice([1, 1, 2, 3]))],
         "BYHOUR": lambda: [str(rng.randint(0, 23)) for _ in range(rng.randint(1, 8))],
         "BYMONTHDAY": lambda: [str(rng.choice([*range(1, 32), *range(-31, 0)])) for _ in range(rng.randint(1, 6))],
         "BYYEARDAY": lambda: [str(rng.choice([*range(1, 367), *range(-366, 0)])) for _ in range(rng.randint(1, 6))],
@@ -191,7 +209,7 @@ def _random_rule(rng: random.Random) -> tuple[str, datetime]:
     if rng.random() < 0.15:
         parts.append(f"WKST={rng.choice(['MO', 'SU', 'WE'])}")
     if rng.random() < 0.2:
-        parts.append(f"COUNT={rng.randint(1, 5000)}")
+        parts.append(f"COUNT={rng.choice([0, -1, -7]) if rng.random() < 0.15 else rng.randint(1, 5000)}")
     elif rng.random() < 0.2:
         parts.append("UNTIL=" + (start + timedelta(days=rng.randint(0, 365 * years_back))).strftime("%Y%m%dT%H%M%SZ"))
     return ";".join(parts), start
@@ -219,7 +237,7 @@ def test_the_bound_is_never_below_the_real_number_of_occurrences(capsys: pytest.
             continue
         bound = iteration_bound(icalendar.vRecur.from_ical(text), start.date(), WINDOW_END)
         try:
-            real = rrulestr(text.replace("Z", ""), dtstart=start)
+            real = rrulestr(NEGATIVE_RRULE_COUNT_REGEX.sub("", text.replace("Z", "")), dtstart=start)
         except Exception:
             invalid[freq] += 1
             continue

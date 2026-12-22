@@ -58,6 +58,7 @@ from mcp_hub.providers.folders import (
     MailFolder,
 )
 from mcp_hub.providers.headers import (
+    CANDIDATE_HEADER_BYTES,
     SUMMARY_HEADER_ITEM,
     ParsedHeaders,
     address_pairs,
@@ -110,7 +111,7 @@ from mcp_hub.providers.imap_thread import BODY_RESERVE_SECONDS, _raise_bad
 from mcp_hub.providers.mime import Part, attachment_parts, choose_text_part, decode_part, walk
 from mcp_hub.sanitize import html_to_text
 
-MAX_CANDIDATE_FROM_CHARS: Final = 320  # the From address kept per candidate (dedup key and direction)
+MAX_CANDIDATE_FROM_CHARS: Final = 320  # a longer From address counts as unknown (dedup key and direction)
 LIST_SUMMARY_ITEMS: Final = ("FLAGS", "INTERNALDATE", "BODYSTRUCTURE", SUMMARY_HEADER_ITEM)  # §5.5 header sources
 SUMMARY_STRUCTURE_CHUNK_UIDS: Final = 2  # BODYSTRUCTURE lines per pass-2 UID FETCH (#44; chosen at merge, see the PR)
 CANDIDATE_ITEMS: Final = ("INTERNALDATE", "FLAGS")  # FLAGS so that drafts drop before `limit`
@@ -678,9 +679,10 @@ class ImapMailbox:
                     continue
                 if received < query.since:
                     continue
-                message_id, sender = _candidate_headers(row) if fields else (None, None)
-                if sender is not None:
-                    sender = sender[:MAX_CANDIDATE_FROM_CHARS]  # a hostile From must not cost memory per candidate
+                message_id, sender = _candidate_headers(row, cap=CANDIDATE_HEADER_BYTES) if fields else (None, None)
+                if sender is not None and len(sender) > MAX_CANDIDATE_FROM_CHARS:
+                    # a hostile From must not cost memory per candidate; shortened it could be another address (#86)
+                    message_id, sender = None, None
                 sent_label = session.gmail and _LABEL_SENT in _labels(row)  # Gmail direction before `limit` (C4)
                 out.append(Candidate(plan, validity, uid, received, message_id, sender, sent_label))
             del rows  # the chunk is reduced; only `out` lives on
