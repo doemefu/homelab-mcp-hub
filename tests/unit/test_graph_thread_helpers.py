@@ -2,12 +2,15 @@ import tracemalloc
 
 import pytest
 
+from mcp_hub.providers import graph_thread
+from mcp_hub.providers.base import MAX_TEXT_PART_BYTES
 from mcp_hub.providers.graph_thread import (
     LIST_FLOOR,
     MAX_UNIQUE_BODY_READS,
     THREAD_LIST_TOP,
     UNIQUE_BODY_BYTES,
     body_text,
+    cut_html,
     thread_list_params,
 )
 from mcp_hub.sanitize import html_to_text
@@ -128,3 +131,94 @@ def test_body_text_encodes_only_a_prefix() -> None:
         tracemalloc.stop()
     assert result == ("a" * UNIQUE_BODY_BYTES, "text/plain", True)
     assert peak < 512 * 1024, peak
+
+
+# --- the raw HTML cap before the conversion (#116) ----------------------------------------------------------------
+
+CAP = MAX_TEXT_PART_BYTES
+SPANS = "<span></span>" * (CAP // 13 + 1)  # above the cap, no visible text
+
+
+@pytest.mark.parametrize("char", ["a", "\u00e9", "\u20ac", "\U0001f600", "\ud800"], ids=["1", "2", "3", "4", "lone"])
+@pytest.mark.parametrize("over", [-1, 0, 1])
+def testcut_html_at_the_byte_cap(char: str, over: int) -> None:
+    """The last character ends `over` bytes after the cap: it is kept whole or dropped whole."""
+    size = len(char.encode("utf-8", "surrogatepass"))
+    head = "a" * (CAP + over - size)
+    assert cut_html(head + char) == ((head, True) if over > 0 else (head + char, False))
+
+
+def testcut_html_many_multibyte_characters() -> None:
+    text, cut = cut_html("\u20ac" * CAP)
+    assert (text, cut) == ("\u20ac" * (CAP // 3), True)
+
+
+def _html(content: str) -> tuple[str, bool]:
+    result = body_text({"uniqueBody": {"contentType": "html", "content": content}}, "uniqueBody")
+    assert result is not None
+    assert result[1] == "text/html-converted"
+    return result[0].strip(), result[2]
+
+
+def test_html_above_the_raw_cap_is_cut_and_says_so() -> None:
+    assert _html("<p>before</p>" + SPANS + "<p>after</p>") == ("before", True)
+
+
+def test_html_above_both_caps_is_cut_once_by_the_text_cap() -> None:
+    text, cut = _html("a" * (2 * CAP))
+    assert (len(text), cut) == (UNIQUE_BODY_BYTES, True)
+
+
+def _ending_at_cap(head: str, last: str) -> str:
+    """HTML in which `last` ends exactly at the cap."""
+    fill = CAP - len(head) - len(last)
+    return head + "<i></i>" * (fill // 7) + " " * (fill % 7) + last
+
+
+@pytest.mark.parametrize(
+    ("last", "rest"),
+    [
+        ("<a href='https://example.test/MARK", "MARK'>x</a>"),
+        ('<a title="x > MARK', 'MARK">x</a>'),
+        ("<!-- MARK", " MARK --> x"),
+        ("<div hidden>MARK", "MARK</div>x"),
+        ("<div hidden>MARK</d", "iv>x"),
+    ],
+    ids=["href", "quoted >", "comment", "hidden region", "end tag of a hidden region"],
+)
+def test_a_cut_inside_markup_shows_no_markup_or_hidden_text(last: str, rest: str) -> None:
+    assert _html(_ending_at_cap("<p>before</p>", last) + rest) == ("before", True)
+
+
+def test_a_cut_inside_an_entity_leaves_a_few_literal_characters() -> None:
+    text, cut = _html(_ending_at_cap("<p>before</p>", "&am") + "p;x")
+    assert (text.split(), cut) == (["before", "&am"], True)
+
+
+def test_a_surrogate_above_the_cap_does_not_join_an_end_tag() -> None:
+    html = "<p>before</p><div hidden></d\ud800iv>SECRET" + SPANS
+    assert _html(html) == ("before", True)
+
+
+def test_the_converter_gets_at_most_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    sizes: list[int] = []
+
+    def spy(html: str) -> str:
+        sizes.append(len(html.encode()))
+        return html_to_text(html)
+
+    monkeypatch.setattr(graph_thread, "html_to_text", spy)
+    _html("<p>\u20ac</p>" * 100_000)
+    assert len(sizes) == 1
+    assert CAP - 3 <= sizes[0] <= CAP
+
+
+def test_peak_memory_of_a_two_mib_html_body() -> None:
+    content = "<p>ab</p>" * (2_097_152 // 9)
+    tracemalloc.start()
+    try:
+        _html(content)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 6 * 1024 * 1024  # 16 MiB when the whole body was converted
