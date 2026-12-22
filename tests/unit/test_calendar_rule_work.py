@@ -330,3 +330,87 @@ def test_an_end_before_the_start_counts_from_the_end() -> None:
     with pytest.raises(ObjectSkippedError) as caught:
         run(raw)
     assert caught.value.reason == "rule_refused"
+
+
+# --- long rule lines, many THISANDFUTURE overrides, long BYMONTHDAY lists ------------------------------------------
+
+
+def values(count: int) -> str:
+    return ",".join(["1"] * count)
+
+
+@pytest.fixture
+def parsed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """What reached icalendar's parsers."""
+    calls: list[str] = []
+
+    def parser(*_: object) -> None:
+        calls.append("parsed")
+        raise AssertionError("parsed")
+
+    monkeypatch.setattr(icalendar.Calendar, "from_ical", parser)
+    monkeypatch.setattr(icalendar.vRecur, "from_ical", parser)
+    return calls
+
+
+LONG = f"FREQ=YEARLY;BYSETPOS={values(5126)}"  # 5,125 commas
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        obj(f"RRULE:{LONG}"),
+        obj(f"rrule;X-P=1:{LONG}"),
+        obj(f"EXRULE:{LONG}"),
+        obj(f"RRULE :{LONG}"),  # icalendar ignores whitespace in and around a name
+        obj(f"RR ULE\u00a0:{LONG}"),
+        obj(f"RRULE:{LONG}").replace(b"BYSETPOS=1,", b"BYSETPOS=1,\r\n "),
+        obj(f"RRULE:{LONG}").replace(b"RRULE", b"RR\r\n ULE"),
+        obj(*[f"RRULE:FREQ=YEARLY;BYSETPOS={values(2000)}"] * 3),  # the lines of one object count together
+        zone(LONG),
+    ],
+    ids=["event", "lower-case", "exrule", "space", "inner-space", "folded", "folded-name", "several-lines", "zone"],
+)
+def test_long_rule_lines_are_refused_before_parsing(raw: bytes, parsed: list[str]) -> None:
+    with pytest.raises(ObjectSkippedError) as caught:
+        run(raw)
+    assert caught.value.reason == "rule_refused"
+    assert parsed == []
+
+
+def test_rule_lines_up_to_the_comma_limit_are_parsed() -> None:
+    days = ",".join(map(str, range(1, 367)))
+    run(obj(f"RRULE:FREQ=YEARLY;BYYEARDAY={days}"))
+    assert caldav._prescreen(obj(f"RRULE:FREQ=YEARLY;BYSETPOS={values(5125)}"))  # 5,124 commas
+    run(obj("SUMMARY:" + values(6000)))  # only rule lines count
+
+
+def ranged(first: datetime, step: timedelta, count: int) -> list[str]:
+    param = ";RANGE=THISANDFUTURE"
+    return [override(first + step * i, own="", param=param) for i in range(count)]
+
+
+@pytest.mark.parametrize(
+    ("rule", "step"), [("FREQ=WEEKLY", timedelta(weeks=5)), ("FREQ=DAILY", timedelta(days=30))], ids=["weekly", "daily"]
+)
+def test_a_long_series_with_dozens_of_this_and_future_overrides_passes(rule: str, step: timedelta) -> None:
+    first = datetime(2021, 1, 5, 10)
+    assert run(series(rule, first, ranged(first, step, 48)))
+
+
+def test_at_most_100_this_and_future_overrides() -> None:
+    first = datetime(2025, 1, 7, 10)
+    assert run(series("FREQ=DAILY", first, ranged(first, timedelta(days=1), 100)))
+    with pytest.raises(ObjectSkippedError) as caught:
+        run(series("FREQ=DAILY", first, ranged(first, timedelta(days=1), 101)))
+    assert caught.value.reason == "too_many_components"
+    plain = [override(first + timedelta(days=i), own="") for i in range(101)]
+    assert run(series("FREQ=DAILY", first, plain))  # other overrides do not count
+
+
+def test_bymonthday_has_at_most_62_values() -> None:
+    days = [*range(1, 32), *range(-31, 0)]
+    run(obj("RRULE:FREQ=MONTHLY;BYMONTHDAY=" + ",".join(map(str, days))))
+    with pytest.raises(ObjectSkippedError) as caught:
+        run(obj("RRULE:FREQ=MONTHLY;BYMONTHDAY=" + ",".join(map(str, [*days, 1]))))
+    assert caught.value.reason == "rule_refused"

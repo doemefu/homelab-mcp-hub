@@ -63,6 +63,9 @@ _ORDINAL_DAY: Final = re.compile(r"^\s*[+-]?\d")  # BYDAY entry with an ordinal,
 MAX_TIMES_PER_DAY: Final = 24
 # Values per rule part. The longest useful list has one value per day of a year.
 MAX_RULE_PART_VALUES: Final = 366
+MAX_MONTH_DAYS: Final = 62  # BYMONTHDAY: 1 to 31 and -1 to -31; dateutil searches the list for every day
+# The library searches the RANGE=THISANDFUTURE overrides for every occurrence: the work is their product.
+MAX_THIS_AND_FUTURE_OVERRIDES: Final = 100
 EARLIEST_START: Final = date(1900, 1, 1)  # only for DAILY and WEEKLY rules (iterated from DTSTART)
 # dateutil keeps every occurrence it iterates from DTSTART (60-90 bytes each) and the CPU deadline does not bound
 # memory: a rule whose estimated occurrences up to the window end exceed this is refused before expansion.
@@ -92,6 +95,9 @@ RFC5545_RULE_PARTS: Final = frozenset(
         "WKST",
     }
 )
+# icalendar parses and serialises every listed value before a part can be counted, so the commas of all RRULE and EXRULE
+# lines of one object are limited before parsing: every part of one rule at its longest.
+MAX_RULE_COMMAS: Final = len(RFC5545_RULE_PARTS) * MAX_RULE_PART_VALUES
 _PARTS_NOT_ALLOWED: Final = {
     "DAILY": frozenset({"BYWEEKNO", "BYYEARDAY"}),
     "WEEKLY": frozenset({"BYWEEKNO", "BYYEARDAY", "BYMONTHDAY"}),
@@ -491,6 +497,12 @@ def _normalise_line_boundaries(ics: bytes) -> bytes:
     return _LINE_BOUNDARY.sub(b" ", ics)
 
 
+def _is_rule_line(line: bytes) -> bool:
+    """RRULE or EXRULE in any spelling icalendar accepts: it ignores case and whitespace in and around a name."""
+    name = cast(re.Match[bytes], _PROPERTY_NAME.match(line)).group(0).decode("utf-8", "replace")
+    return "".join(name.split()).upper() in ("RRULE", "EXRULE")
+
+
 def _prescreen(ics: bytes) -> bytes:
     """Cheap checks on the object before icalendar parses it (spec 080 rev. 4.5 D62 A); returns the unfolded text
     without the properties the hub never reads, which is what gets parsed. Lines are processed one at a time and the
@@ -500,7 +512,7 @@ def _prescreen(ics: bytes) -> bytes:
         raise ObjectSkippedError("object_too_large")
     ics = _normalise_line_boundaries(ics)  # before anything reads it; the result is also what gets parsed
     kept = bytearray()
-    vevents = vtimezones = rdates = exdates = 0
+    vevents = vtimezones = rdates = exdates = rule_commas = 0
     for match in _LINE.finditer(_UNFOLD.sub(b"", ics)):
         line = match.group(0)
         if _unused(line):
@@ -508,12 +520,15 @@ def _prescreen(ics: bytes) -> bytes:
         kept += line + b"\r\n"
         if len(kept) > MAX_OBJECT_BYTES:
             raise ObjectSkippedError("object_too_large")
+        commas = line.count(b",")
+        if commas and _is_rule_line(line):
+            rule_commas += commas
         if _BEGIN_VEVENT.match(line):
             vevents += 1
         elif _BEGIN_VTIMEZONE.match(line):
             vtimezones += 1
         elif found := _DATE_LINE.match(line):
-            values = line.count(b",") + 1
+            values = commas + 1
             if found.group(1).upper() == b"RDATE":
                 rdates += values
             else:
@@ -522,6 +537,8 @@ def _prescreen(ics: bytes) -> bytes:
         raise ObjectSkippedError("too_many_components")
     if max(rdates, exdates) > MAX_RECURRENCE_DATES:
         raise ObjectSkippedError("too_many_dates")
+    if rule_commas > MAX_RULE_COMMAS:
+        raise ObjectSkippedError("rule_refused")
     return bytes(kept)
 
 
@@ -819,6 +836,8 @@ def _screen(calendar: icalendar.Calendar, window_end: date) -> set[tuple[str, ..
         raise ObjectSkippedError("too_many_dates")
     if len({str(c.get("UID", "")) for c in components}) > 1 or sum("RRULE" in c for c in components) > 1:
         raise ObjectSkippedError("rule_refused")
+    if sum(EventAdapter(c).this_and_future for c in components if "RECURRENCE-ID" in c) > MAX_THIS_AND_FUTURE_OVERRIDES:
+        raise ObjectSkippedError("too_many_components")
     shift = _query_shift(components)
     master: tuple[icalendar.vRecur, str, date] | None = None
     for component in components:
@@ -845,7 +864,8 @@ def _screen(calendar: icalendar.Calendar, window_end: date) -> set[tuple[str, ..
             hours, minutes, seconds = (len(_values(parts.get(part))) for part in ("BYHOUR", "BYMINUTE", "BYSECOND"))
             if seconds > 1 or (minutes > 1 and max(1, hours) * minutes > MAX_TIMES_PER_DAY):
                 raise ObjectSkippedError("rule_refused")
-            if any(len(_values(values)) > MAX_RULE_PART_VALUES for values in parts.values()):
+            too_long = any(len(_values(values)) > MAX_RULE_PART_VALUES for values in parts.values())
+            if too_long or len(_values(parts.get("BYMONTHDAY"))) > MAX_MONTH_DAYS:
                 raise ObjectSkippedError("rule_refused")
             if "DTSTART" in component:
                 begin = cast(date, EventAdapter(component).start)  # DTEND, if a broken object puts it before DTSTART
