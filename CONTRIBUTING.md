@@ -101,7 +101,7 @@ docker run --rm --memory=320m --memory-swap=320m --cpus=1 --read-only --tmpfs /t
 
 ### HTML browser check
 
-`scripts/html_browser_check.py` compares the HTML converter and its `uncertain` flag with headless Chrome on 160,000 generated documents (synthetic, no network). Run it when `sanitize.py` or `html_nesting.py` changes: `PYTHONPATH=src uv run python scripts/html_browser_check.py --chrome google-chrome`. The sets provoke malformed nesting on purpose, so the shares say nothing about real mail.
+`scripts/html_browser_check.py` compares the HTML converter and its `uncertain` flag with headless Chrome on 160,000 generated documents (seven sets, synthetic, no network). Run it when `sanitize.py` or `html_nesting.py` changes: `PYTHONPATH=src uv run python scripts/html_browser_check.py --chrome google-chrome`. The sets provoke malformed nesting on purpose, so the shares say nothing about real mail.
 
 ### IMAP probe
 

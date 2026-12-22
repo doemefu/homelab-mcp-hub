@@ -1882,9 +1882,7 @@ class GraphMailbox:
             if found is None:
                 raise MalformedItemError  # a read without either body
             text, source, cut, uncertain = found
-            return prepare_body(
-                text, source, subject=subject, max_chars=max_chars, fetch_cut=cut, uncertain=uncertain
-            )
+            return prepare_body(text, source, subject=subject, max_chars=max_chars, fetch_cut=cut, uncertain=uncertain)
         except Exception as exc:
             self._thread_degraded(logs, exc)
             return OMITTED_BODY
