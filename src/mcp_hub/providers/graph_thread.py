@@ -26,7 +26,7 @@ def thread_list_params(conversation_id: str, *, select: str, expand: str, unique
     }
 
 
-def _cut_html(html: str) -> tuple[str, bool]:
+def cut_html(html: str) -> tuple[str, bool]:
     """Raw HTML cut to MAX_TEXT_PART_BYTES of UTF-8 at a character boundary, and whether it was cut (§5.4, #116).
 
     Lone surrogates are kept for `html_to_text`, which replaces them: dropped here, they would join their neighbours,
@@ -52,7 +52,7 @@ def body_text(raw: Mapping[str, object], field: Literal["uniqueBody", "body"]) -
         return None
     kind = value.get("contentType") if isinstance(value, dict) else None
     is_html = isinstance(kind, str) and kind.lower() == "html"
-    html, raw_cut = _cut_html(content) if is_html else ("", False)
+    html, raw_cut = cut_html(content) if is_html else ("", False)
     text = html_to_text(html) if is_html else content
     source: BodySource = "text/html-converted" if is_html else "text/plain"
     # Every character takes at least one byte, so the first 64 KiB of the encoding lie within the first 65,536

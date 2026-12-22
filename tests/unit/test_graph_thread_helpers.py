@@ -9,8 +9,8 @@ from mcp_hub.providers.graph_thread import (
     MAX_UNIQUE_BODY_READS,
     THREAD_LIST_TOP,
     UNIQUE_BODY_BYTES,
-    _cut_html,
     body_text,
+    cut_html,
     thread_list_params,
 )
 from mcp_hub.sanitize import html_to_text
@@ -141,15 +141,15 @@ SPANS = "<span></span>" * (CAP // 13 + 1)  # above the cap, no visible text
 
 @pytest.mark.parametrize("char", ["a", "\u00e9", "\u20ac", "\U0001f600", "\ud800"], ids=["1", "2", "3", "4", "lone"])
 @pytest.mark.parametrize("over", [-1, 0, 1])
-def test_cut_html_at_the_byte_cap(char: str, over: int) -> None:
+def testcut_html_at_the_byte_cap(char: str, over: int) -> None:
     """The last character ends `over` bytes after the cap: it is kept whole or dropped whole."""
     size = len(char.encode("utf-8", "surrogatepass"))
     head = "a" * (CAP + over - size)
-    assert _cut_html(head + char) == ((head, True) if over > 0 else (head + char, False))
+    assert cut_html(head + char) == ((head, True) if over > 0 else (head + char, False))
 
 
-def test_cut_html_many_multibyte_characters() -> None:
-    text, cut = _cut_html("\u20ac" * CAP)
+def testcut_html_many_multibyte_characters() -> None:
+    text, cut = cut_html("\u20ac" * CAP)
     assert (text, cut) == ("\u20ac" * (CAP // 3), True)
 
 
