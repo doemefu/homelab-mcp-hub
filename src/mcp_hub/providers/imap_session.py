@@ -121,6 +121,16 @@ def _field_complete(block: bytes, name: bytes) -> bool:
     return True
 
 
+def _ended(block: bytes, name: bytes) -> bool:
+    """Whether a cut block holds the field `name` and it ended before the cut; a field the block does not hold may
+    lie past the cut (HEADER.FIELDS returns the fields in message order)."""
+    held = any(
+        line[:1] not in (b" ", b"\t") and line.partition(b":")[0].strip().lower() == name
+        for line in block.split(b"\r\n")
+    )
+    return held and _field_complete(block, name)
+
+
 def cut_address_fields(block: bytes) -> frozenset[str]:
     """The address lists (`to`, `cc`) of a header block cut at its cap that did not end before the cut."""
     return frozenset(name for name in ("to", "cc") if not _field_complete(block, name.encode()))
@@ -542,14 +552,24 @@ def _in_sent(copy: FoundCopy) -> bool:
     return copy.folder == "sent" or _LABEL_SENT in copy.labels
 
 
-def _candidate_headers(row: dict[bytes, object]) -> tuple[str | None, str | None]:
-    """(valid Message-ID, From address) of the candidate header block (at most 2 KiB, Sec5; 8 KiB in `locate`)."""
+def _candidate_headers(row: dict[bytes, object], *, cap: int | None = None) -> tuple[str | None, str | None]:
+    """(valid Message-ID, From address) of the candidate header block (at most 2 KiB, Sec5; 8 KiB in `locate`).
+
+    With `cap` (the list tools, #86) a block that reached it gives only what provably ended before the cut. Without a
+    known From the Message-ID is None too: (Message-ID, From) is the merge key, and two unknown Froms may differ.
+    Without `cap` the caller checks the cut itself."""
+    block = header_bytes(row)
+    cut = cap is not None and len(block) >= cap
+    if cut and not _ended(block, b"from"):
+        return None, None
     try:
-        parsed = parse_summary_headers(header_bytes(row))
+        parsed = parse_summary_headers(trim_cut(block) if cut else block)
     except PASS_THROUGH:
         raise
     except Exception:  # an unparsable block: never merged, direction by folder only
         return None, None
+    if cut and not _ended(block, b"message-id"):
+        return None, parsed.from_address
     return valid_message_id(parsed.message_id), parsed.from_address
 
 

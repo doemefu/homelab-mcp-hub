@@ -80,7 +80,19 @@ def register(server: MCPServer, ctx: HubContext) -> None:
     @server.tool(name="list_accounts", description=DESCRIPTION, annotations=read_only("List accounts"))
     async def list_accounts() -> ListAccountsResult:
         started = time.perf_counter()
-        result = build_list_accounts(ctx)
+        try:
+            result = build_list_accounts(ctx)
+        except Exception as exc:  # a hub bug gets its line and count; the answer stays the SDK's
+            log_tool_call(
+                "list_accounts",
+                started=started,
+                outcome="upstream_error",
+                accounts=[],
+                result_count=0,
+                metrics=ctx.metrics,
+                exception=type(exc).__name__,
+            )
+            raise
         log_tool_call(
             "list_accounts",
             started=started,

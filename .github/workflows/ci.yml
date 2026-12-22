@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.13"
+          version: "0.13.16"
       - run: uv sync --locked
       - run: uv run ruff check
       - run: uv run ruff format --check
@@ -36,7 +36,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.13"
+          version: "0.13.16"
       - run: uv sync --locked
       - run: scripts/provider_services.sh up
         env:
@@ -55,7 +55,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.13"
+          version: "0.13.16"
       - run: uv sync --locked
       - run: docker build -t mcp-hub:ci .
       - run: scripts/smoke_image.sh mcp-hub:ci
+      # At most 290 MiB cgroup memory.peak under the pod's 320 MiB limit (spec 080 D86); fails too when the probe did
+      # less than the full work. See CONTRIBUTING.md, "Memory probe".
+      - name: Memory gate
+        timeout-minutes: 8
+        run: >-
+          docker run --rm --memory=320m --memory-swap=320m --cpus=1 --read-only --tmpfs /tmp
+          -v "$PWD":/work:ro -e PYTHONPATH=/app/src:/work mcp-hub:ci
+          python /work/scripts/memory_probe.py --scenario search --accounts 2 --parallel 2
+          --with-calendar nonascii-240k --calls 3 --time-scale 10 --max-peak-mib 290

@@ -386,7 +386,7 @@ def test_unique_body_cut_64_kib() -> None:
 
 
 def test_body_text_html_cut_above_and_below_cap() -> None:
-    # T6-1: the cut applies to the converted text, not the raw HTML.
+    # T6-1: the 64 KiB cut applies to the converted text; the raw HTML has its own cap of 256 KiB (#116).
     above = body_text(
         {"uniqueBody": body_object("<p>" + "a" * (UNIQUE_BODY_BYTES + 10) + "</p>", "html")}, "uniqueBody"
     )
@@ -395,6 +395,35 @@ def test_body_text_html_cut_above_and_below_cap() -> None:
     below = body_text({"uniqueBody": body_object("<span></span>" * 10_000 + "short", "html")}, "uniqueBody")
     assert below is not None
     assert (below[0].strip(), below[1], below[2]) == ("short", "text/html-converted", False)
+
+
+BULK = "<span></span>" * 21_000  # 273,000 bytes: above the 256 KiB cap of raw HTML, no visible text
+BIG_HTML = body_object("<p>before</p>" + BULK + "<p>after</p>", "html")
+
+
+def test_raw_html_cut_in_the_list_item() -> None:
+    server = Server(values(thread_item(1, uniqueBody=BIG_HTML)))
+    [member] = thread(server).members
+    assert (member.body.text.strip(), member.body.cut, member.body.quote_removal) == ("before", True, "server")
+    assert server.read_ids() == []
+
+
+@pytest.mark.parametrize("field", ["uniqueBody", "body"])
+def test_raw_html_cut_in_the_single_read(field: str) -> None:
+    server = Server(values(without(thread_item(1), "uniqueBody")), reads={gid(1): js({field: BIG_HTML})})
+    [member] = thread(server).members
+    assert (member.body.text.strip(), member.body.cut) == ("before", True)
+    assert (member.body.quote_removal == "server") == (field == "uniqueBody")
+    assert server.read_ids() == [gid(1)]
+
+
+def test_html_without_text_before_the_cap_is_cut_not_omitted() -> None:
+    style = "<style>" + "p{}" * 90_000 + "</style>"
+    server = Server(values(thread_item(1, uniqueBody=body_object(style + "<p>after</p>", "html"))))
+    [member] = thread(server).members
+    assert (member.body.text, member.body.cut, member.body.omitted) == ("", True, False)
+    assert member.body.source == "text/html-converted"
+    assert server.read_ids() == []  # an empty uniqueBody is an answer: no fallback to `body`
 
 
 @pytest.mark.parametrize(

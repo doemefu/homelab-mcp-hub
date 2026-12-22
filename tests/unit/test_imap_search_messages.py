@@ -480,6 +480,43 @@ def test_gmail_sender_recipient_subject_values_stay_as_given() -> None:
     assert search_args(server) == [GMAIL_INBOX + b' TEXT "x" FROM "-Alice" TO "Bob-" SUBJECT "-C++"']
 
 
+@pytest.mark.parametrize("with_all", [True, False])
+@pytest.mark.parametrize("folder", g.FOLDER_VALUES)
+def test_gmail_dropped_word_leaves_every_folder_complete(folder: str, with_all: bool) -> None:
+    """#73 G6: in every folder the dropped word is not sent, the others are neutralised, and the page is complete with
+    no reason, so the tool adds no `incomplete_accounts` entry for a dropped word."""
+
+    def server() -> FakeImapServer:
+        if with_all:
+            return gmail_server()
+        return g.gmail(with_all=False, inbox=[g.gm(1, 5, "Rechnung", g.INBOX_L)], sent=[g.gm(5, 9, "x", g.SENT_L)])
+
+    plain, searched = server(), server()
+    g.run(plain, glist(folder))
+    search = terms("+++", "Rechnung", "OR", "{5}", "in:x")
+    page = g.run(searched, ListQuery(folder, SINCE, False, None, 20, None, search))  # type: ignore[arg-type]
+    keys = b' TEXT "rechnung" TEXT "or" TEXT "5" TEXT "in x"'
+    assert search_args(searched) == [b"%b%b" % (a, keys) for a in g.searches(plain)]  # type: ignore[misc]
+    assert bool(search_args(searched)) is (with_all or folder != "archive")  # no All Mail, no archive to search
+    assert (page.complete, page.truncated, page.incomplete) == (True, False, frozenset())
+
+
+@pytest.mark.parametrize("folder", g.FOLDER_VALUES)
+def test_gmail_dropped_word_still_finds_the_message(folder: str) -> None:
+    page = g.run(gmail_server(), ListQuery(folder, SINCE, False, None, 20, None, terms("+++", "rechnung")))  # type: ignore[arg-type]
+    assert page.items
+    assert (page.complete, page.incomplete) == (True, frozenset())
+
+
+@pytest.mark.parametrize("folder", ["sent", "archive", "all", "trash"])
+def test_gmail_no_token_and_no_filter_refuses_every_folder(folder: str) -> None:
+    server = gmail_server()
+    page = g.run(server, ListQuery(folder, SINCE, False, None, 20, None, terms("+++", "{}")))  # type: ignore[arg-type]
+    assert search_args(server) == []
+    assert (page.items, page.complete, page.truncated) == ([], False, True)
+    assert (page.incomplete, page.refused_only) == ({"search_refused"}, True)
+
+
 @pytest.mark.parametrize("words", [("+++",), ("-.-", "\u2603")])
 def test_gmail_no_token_and_no_filter_refuses_the_folders(words: tuple[str, ...]) -> None:
     server, page = gmail_inbox(terms(*words))

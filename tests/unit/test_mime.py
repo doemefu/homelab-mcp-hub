@@ -5,11 +5,11 @@ import encodings.aliases
 import pkgutil
 import quopri
 import random
-import time
 from collections.abc import Callable
 
 import pytest
 
+from mcp_hub.providers import mime
 from mcp_hub.providers.mime import (
     DENIED_CODECS,
     Part,
@@ -19,6 +19,7 @@ from mcp_hub.providers.mime import (
     safe_decode,
     walk,
 )
+from tests.support.linear_time import nonlinear
 
 PLAIN = (b"text", b"plain", (b"charset", b"utf-8"), None, None, b"7bit", 120, 4, None, None, None, None)
 HTML = (b"text", b"html", (b"charset", b"iso-8859-1"), None, None, b"quoted-printable", 300, 9, None, None, None, None)
@@ -153,8 +154,8 @@ def test_escape_codecs_do_not_interpret_backslashes() -> None:
         assert safe_decode(raw, charset) == raw.decode("ascii")
 
 
-_SIZE = 64 * 1024
-_RATIO_BOUND = 2.5  # a 2x input may take at most 2.5x the time (Q-f)
+_SIZE = 32 * 1024  # measured against 4x this size, 128 KiB (Q-f)
+_MAX_RATIO = 6.25  # 2.5x per doubling of the input
 _HOSTILE: dict[str, Callable[[int], bytes]] = {
     "ascii": lambda n: b"a" * n,
     "hyphens": lambda n: b"-" * n,
@@ -172,22 +173,9 @@ _HOSTILE: dict[str, Callable[[int], bytes]] = {
 }
 
 
-def _best_of(fn: Callable[[], object], runs: int = 5) -> float:
-    best = float("inf")
-    for _ in range(runs):
-        start = time.perf_counter()
-        fn()
-        best = min(best, time.perf_counter() - start)
-    return best
-
-
-def _assert_linear(charset: str, payload: str) -> None:
-    make = _HOSTILE[payload]
-    small, large = make(_SIZE), make(2 * _SIZE)
-    t_small = _best_of(lambda: safe_decode(small, charset))
-    t_large = _best_of(lambda: safe_decode(large, charset))
-    # 5 ms floor against timer noise on trivial inputs
-    assert t_large <= max(t_small * _RATIO_BOUND, 0.005), f"{charset}/{payload}: {t_small:.4f}s -> {t_large:.4f}s"
+def _assert_linear(charset: str, payload: str, size: int = _SIZE) -> None:
+    slow = nonlinear(lambda raw: safe_decode(raw, charset), _HOSTILE[payload], size, max_ratio=_MAX_RATIO)
+    assert slow is None, f"{charset}/{payload}: {slow}"
 
 
 def _text_codecs() -> list[str]:
@@ -218,6 +206,14 @@ def test_denied_codec_timing_each(charset: str) -> None:
         _assert_linear(charset, payload)
     punycode_like = _HOSTILE["punycode_like"](_SIZE)
     assert safe_decode(punycode_like, charset) == punycode_like.decode("utf-8", "replace")
+
+
+def test_a_quadratic_decoder_fails_the_timing_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The retry of the timing check hides noise, not a regression: Python's punycode decoder is quadratic, and the
+    check fails as soon as it is no longer denied (small input, as each doubling takes four times as long)."""
+    monkeypatch.setattr(mime, "DENIED_CODECS", DENIED_CODECS - {"punycode"})
+    with pytest.raises(AssertionError, match="punycode/punycode_digits"):
+        _assert_linear("punycode", "punycode_digits", 4 * 1024)
 
 
 def test_malformed_encoded_word_in_a_part_parameter_keeps_the_raw_value() -> None:
