@@ -131,7 +131,7 @@ Unread messages in each account's configured inbox, newest first, across all mai
 Mail of one folder, or of inbox, sent and archive together, received at or after `since` — read or unread, incoming or outgoing — newest first across all mail accounts or one `account`.
 
 - Input: `account?` (registry id), `folder?` (`inbox` default, `sent`, `archive`, `trash`, `all`), `since?` (as for `list_unread`), `unread_only?` (boolean, default `false`), `direction?` (`incoming`, `outgoing`), `limit?` (1–50, default 20), `cursor?`. The input schema lists the `folder` and `direction` values; any other value answers `invalid_argument` before any provider call; a bad cursor answers `invalid_cursor`. With a `cursor`, `since` is checked for its format only: the window comes from the cursor and the cursor's argument digest binds `since`, so a page near the 30-day limit does not fail on its age.
-- `all` = inbox + sent + archive, deduplicated within the account; trash, junk and drafts are never part of it.
+- `all` = inbox + sent + archive, deduplicated within the account (a message whose Message-ID or From is cut at 2 KiB, or whose From address is longer than 320 characters, is never merged, so its copies may be listed twice); trash, junk and drafts are never part of it.
 - Output: `untrusted_content_notice`, `items`, `next_cursor`, `truncated` and `account_errors`, with extended `MessageSummary` items:
 
 ```json
