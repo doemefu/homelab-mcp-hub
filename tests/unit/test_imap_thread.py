@@ -426,7 +426,7 @@ def test_one_hostile_member_degrades_only_itself(
             msg(3, 10, "also fine", thrid=THREAD, text=b"<p>ok</p>", bodystructure=html),
         ]
     )
-    decode, convert, remove = imap_thread.decode_part, imap_thread.html_to_text, threads.remove_quotes
+    decode, convert, remove = imap_thread.decode_part, imap_thread.convert_html, threads.remove_quotes
 
     def explode(text: object) -> None:
         if (b"boom" if isinstance(text, bytes) else "boom") in text:  # type: ignore[operator]
@@ -435,7 +435,9 @@ def test_one_hostile_member_degrades_only_itself(
     if stage == "decode":
         monkeypatch.setattr(imap_thread, "decode_part", lambda data, part: (explode(data), decode(data, part))[1])
     elif stage == "html":
-        monkeypatch.setattr(imap_thread, "html_to_text", lambda text: (explode(text), convert(text))[1])
+        monkeypatch.setattr(
+            imap_thread, "convert_html", lambda text, *, cut: (explode(text), convert(text, cut=cut))[1]
+        )
     else:
         monkeypatch.setattr(
             threads, "remove_quotes", lambda text, *, subject: (explode(text), remove(text, subject=subject))[1]
@@ -446,6 +448,27 @@ def test_one_hostile_member_degrades_only_itself(
     assert (members["fine"].body.text.strip(), members["also fine"].body.text.strip()) == ("fine", "ok")
     assert page.truncated is True
     assert [json.loads(line)["exception"] for line in provider_log.lines] == ["ValueError"]
+
+
+def test_unreliable_hidden_text_is_passed_on() -> None:
+    """A body cut at 64 KiB inside a style or hidden element is not marked for its missing end."""
+    html, large = structure((b"text", b"html")), structure((b"text", b"html"), size=300_000)
+    style, hidden = (start.ljust(65_536, b"x") for start in (b"<p>y</p><style>", b"<p>y</p><div hidden>"))
+    server = gmail(
+        all_mail=[
+            msg(1, 40, "clean", thrid=THREAD, text=b"<span hidden>x</span>y", bodystructure=html),
+            msg(2, 30, "marked", thrid=THREAD, text=b"<span hidden><div>x</span>y</div>", bodystructure=html),
+            msg(3, 20, "cut style", thrid=THREAD, text=style, bodystructure=large),
+            msg(4, 10, "cut hidden", thrid=THREAD, text=hidden, bodystructure=large),
+        ]
+    )
+    members = by_subject(thread(server, key=gmail_key()))
+    assert {subject: (member.body.uncertain, member.body.cut) for subject, member in members.items()} == {
+        "clean": (False, False),
+        "marked": (True, False),
+        "cut style": (False, True),
+        "cut hidden": (False, True),
+    }
 
 
 @pytest.mark.parametrize("cause", ["fetch no", "soft stop", "decode"])

@@ -90,7 +90,7 @@ from mcp_hub.providers.threads import (
     participants_of,
     prepare_body,
 )
-from mcp_hub.sanitize import html_to_text
+from mcp_hub.sanitize import convert_html
 
 BODY_RESERVE_SECONDS: Final = 12.0  # no new member search after this: the body pass's share (G2, Q-b; soft stop - 4 s)
 THREAD_BODY_BYTES: Final = 65_536  # partial fetch of a member's text part (§5.2 "Bodies")
@@ -1253,11 +1253,13 @@ def _body(
     has no size and the fetch came back full. Any exception for one member omits only its body (SC1), as a body not
     read: `OMITTED_BODY`."""
     try:
-        text = decode_part(raw, part)
-        if part.mime_type == "text/html":
-            text = html_to_text(text)
+        text, uncertain = decode_part(raw, part), False
         fetch_cut = part.size > THREAD_BODY_BYTES or (part.size <= 0 and len(raw) >= THREAD_BODY_BYTES)
-        return prepare_body(text, _source(part), subject=subject, max_chars=max_chars, fetch_cut=fetch_cut)
+        if part.mime_type == "text/html":
+            text, uncertain = convert_html(text, cut=fetch_cut)
+        return prepare_body(
+            text, _source(part), subject=subject, max_chars=max_chars, fetch_cut=fetch_cut, uncertain=uncertain
+        )
     except PASS_THROUGH:
         raise
     except Exception as exc:

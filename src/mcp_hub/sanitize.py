@@ -9,6 +9,8 @@ from typing import Final
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from mcp_hub.html_nesting import NestingCheck
+
 TRUNCATION_MARKER: Final = " [truncated]"
 FIELD_LIMITS: Final[dict[str, int]] = {
     "address": 254,
@@ -195,11 +197,23 @@ class _TextExtractor(HTMLParser):
         self._in_script = False  # the parser delivers script data
         self._script_comment = False  # that script data has opened "<!--"
         self._hide_rest = False
+        self._nesting = NestingCheck()  # only reports whether the regions can be trusted; never changes the text
+
+    def uncertain(self, *, cut: bool) -> bool:
+        """After `close()`: whether hidden and visible text could not be told apart reliably (#13)."""
+        if self._region is not None and not self._hide_rest:
+            self._nesting.finish(cut=cut)
+        return self._nesting.uncertain
+
+    def _drop_rest(self) -> None:
+        self._hide_rest = True
+        self._nesting.uncertain = True  # a browser may show some of the rest
 
     def _visible(self) -> bool:
         return self._region is None and not self._hide_rest
 
-    def _close_region(self) -> None:
+    def _close_region(self, *, implied: bool = False) -> None:
+        self._nesting.close_region(implied=implied)
         self._region, self._depth, self._bounds, self._bound_total = None, 0, {}, 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -207,6 +221,8 @@ class _TextExtractor(HTMLParser):
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in _VOID_ELEMENTS:
+            if self._region is not None and self._raw is None:
+                self._nesting.start(tag, void=True)
             if tag in _BLOCK_ELEMENTS and self._visible():
                 self.parts.append("\n")
             return
@@ -221,14 +237,20 @@ class _TextExtractor(HTMLParser):
             if self._raw is not None:
                 return
             if self._region == "head" and not self._bound_total and (tag == "body" or tag not in _HEAD_CONTENT):
-                self._close_region()  # the body starts here; handle the tag as visible content
+                self._close_region(implied=True)  # the body starts here; handle the tag as visible content
             else:
+                if tag not in _RAW_TEXT:
+                    hiding = tag in ("body", "html") and _hidden(attrs)
+                    self._nesting.start(tag, hiding=hiding, void=tag in _VOID_ELEMENTS, self_closing=self_closing)
                 self._start_in_region(tag)
                 return
         if tag in _BLOCK_ELEMENTS:
             self.parts.append("\n")
         if tag not in _VOID_ELEMENTS and (tag in _DROPPED_ELEMENTS or _hidden(attrs)):
             self._region, self._depth = tag, 1
+            self._nesting.open_region(tag)
+        else:
+            self._nesting.visible_start(tag)
 
     def _start_in_region(self, tag: str) -> None:
         boundaries = _FORMATTING_BOUNDARIES if self._region in _FORMATTING else _SCOPE_BOUNDARIES
@@ -240,7 +262,7 @@ class _TextExtractor(HTMLParser):
         elif tag in _RAW_TEXT:
             self._raw = tag
         elif tag in _HIDE_REST:
-            self._hide_rest = True
+            self._drop_rest()
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "script":
@@ -250,6 +272,8 @@ class _TextExtractor(HTMLParser):
                 if tag == self._raw:
                     self._raw = None
                 return
+            if tag not in _VOID_ELEMENTS:
+                self._nesting.end(tag)
             if self._bounds.get(tag):
                 self._bounds[tag] -= 1
                 self._bound_total -= 1
@@ -260,6 +284,8 @@ class _TextExtractor(HTMLParser):
             if self._depth:
                 return
             self._close_region()
+        else:
+            self._nesting.visible_end(tag)
         if tag in _BLOCK_ELEMENTS and self._visible():
             self.parts.append("\n")
 
@@ -272,9 +298,12 @@ class _TextExtractor(HTMLParser):
             if not self._script_comment and (opened := lowered.find("<!--")) != -1:
                 self._script_comment, start = True, opened + 4
             if self._script_comment and "<script" in lowered[start:]:
-                self._hide_rest = True
+                self._drop_rest()
         if self._visible():
             self.parts.append(data)
+            self._nesting.visible_text(data)
+        elif self._raw is None:
+            self._nesting.text(data)
 
 
 def _cut_unterminated(html: str) -> str:
@@ -288,11 +317,17 @@ def _cut_unterminated(html: str) -> str:
     return html[:cut]
 
 
-def html_to_text(html: str) -> str:
+def convert_html(html: str, *, cut: bool = False) -> tuple[str, bool]:
+    """The visible text, plus whether hidden and visible text could not be told apart reliably (spec 080 §5.3 rule 2).
+    `cut`: the caller cut the document, so a hidden element that is still open at the end says nothing."""
     parser = _TextExtractor()
     parser.feed(_cut_unterminated(html))
     parser.close()
-    return without_surrogates("".join(parser.parts))
+    return without_surrogates("".join(parser.parts)), parser.uncertain(cut=cut)
+
+
+def html_to_text(html: str) -> str:
+    return convert_html(html)[0]
 
 
 def validate_content_type(value: str | None) -> str | None:

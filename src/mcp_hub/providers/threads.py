@@ -159,22 +159,39 @@ def _normalised(text: str) -> str:
 
 
 def _kept(
-    text: str, source: BodySource, mode: QuoteRemoval, original: int | None, *, max_chars: int, fetch_cut: bool
+    text: str,
+    source: BodySource,
+    mode: QuoteRemoval,
+    original: int | None,
+    *,
+    max_chars: int,
+    fetch_cut: bool,
+    uncertain: bool,
 ) -> ThreadBody:
     keep = BODY_KEEP_FACTOR * max_chars
-    return ThreadBody(text[:keep], source, mode, original, fetch_cut or len(text) > keep, False)
+    return ThreadBody(text[:keep], source, mode, original, fetch_cut or len(text) > keep, False, uncertain)
 
 
-def prepare_body(text: str, source: BodySource, *, subject: str | None, max_chars: int, fetch_cut: bool) -> ThreadBody:
+def prepare_body(
+    text: str,
+    source: BodySource,
+    *,
+    subject: str | None,
+    max_chars: int,
+    fetch_cut: bool,
+    uncertain: bool,
+) -> ThreadBody:
     """A decoded (and HTML-converted) body: CRLF → LF and NBSP/U+202F → space, counted, quotes removed, kept.
 
     `subject` is the raw subject (a forward keeps its header blocks); `fetch_cut` when the 64 KiB fetch or a Graph
-    body cap cut it."""
+    body cap cut it; `uncertain` as returned by `convert_html`."""
     normalised = _normalised(text)
     removed, mode = remove_quotes(normalised, subject=subject)
-    return _kept(removed, source, mode, len(normalised), max_chars=max_chars, fetch_cut=fetch_cut)
+    return _kept(removed, source, mode, len(normalised), max_chars=max_chars, fetch_cut=fetch_cut, uncertain=uncertain)
 
 
-def server_body(text: str, source: BodySource, *, max_chars: int, fetch_cut: bool) -> ThreadBody:
+def server_body(text: str, source: BodySource, *, max_chars: int, fetch_cut: bool, uncertain: bool) -> ThreadBody:
     """A body whose history the server already removed (Graph `uniqueBody`): not counted, not scanned for quotes."""
-    return _kept(_normalised(text), source, "server", None, max_chars=max_chars, fetch_cut=fetch_cut)
+    return _kept(
+        _normalised(text), source, "server", None, max_chars=max_chars, fetch_cut=fetch_cut, uncertain=uncertain
+    )

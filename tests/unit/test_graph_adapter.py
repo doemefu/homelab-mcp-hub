@@ -455,6 +455,12 @@ def test_html_body_converted_and_cut_at_256_kib() -> None:
     assert detail.body_cut
     assert "script" not in detail.body_text
     assert len(detail.body_text.encode()) <= 262_144
+    assert not detail.body_uncertain
+
+
+def test_html_body_with_unreliable_hidden_text_is_marked() -> None:
+    detail = get(message_routes(full(body={"contentType": "html", "content": "<span hidden><div>x</span>y</div>"})))
+    assert detail.body_uncertain
 
 
 def test_html_cut_keeps_a_lone_surrogate_so_hidden_text_stays_hidden() -> None:

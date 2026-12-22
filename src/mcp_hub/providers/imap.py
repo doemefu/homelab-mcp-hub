@@ -109,7 +109,7 @@ from mcp_hub.providers.imap_session import (
 )
 from mcp_hub.providers.imap_thread import BODY_RESERVE_SECONDS, _raise_bad
 from mcp_hub.providers.mime import Part, attachment_parts, choose_text_part, decode_part, walk
-from mcp_hub.sanitize import html_to_text
+from mcp_hub.sanitize import convert_html, html_to_text
 
 MAX_CANDIDATE_FROM_CHARS: Final = 320  # a longer From address counts as unknown (dedup key and direction)
 LIST_SUMMARY_ITEMS: Final = ("FLAGS", "INTERNALDATE", "BODYSTRUCTURE", SUMMARY_HEADER_ITEM)  # §5.5 header sources
@@ -919,7 +919,7 @@ class ImapMailbox:
         received = _aware(row.get(b"INTERNALDATE")) or datetime.now(UTC)
         body = ""
         source: Literal["text/plain", "text/html-converted", "none"] = "none"
-        cut = False
+        cut = uncertain = False
         parts: list[Part] = []
         text_part: Part | None = None
         try:  # each step degrades on its own; a hostile message still opens
@@ -941,7 +941,8 @@ class ImapMailbox:
                 try:
                     body = decode_part(raw, text_part)
                     if text_part.mime_type == "text/html":
-                        body, source = html_to_text(body), "text/html-converted"
+                        body, uncertain = convert_html(body, cut=cut)
+                        source = "text/html-converted"
                     else:
                         source = "text/plain"
                 except PASS_THROUGH:
@@ -1004,6 +1005,7 @@ class ImapMailbox:
             body_source=source,
             body_cut=cut,
             meta=meta,
+            body_uncertain=uncertain,
         )
 
 

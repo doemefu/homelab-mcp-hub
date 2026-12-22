@@ -104,7 +104,7 @@ from mcp_hub.providers.threads import (
     prepare_body,
     server_body,
 )
-from mcp_hub.sanitize import html_to_text
+from mcp_hub.sanitize import convert_html
 
 GRAPH_HOST: Final = "graph.microsoft.com"
 API: Final = f"https://{GRAPH_HOST}/v1.0"
@@ -1200,7 +1200,7 @@ class GraphMailbox:
             else self._folder_ids(client, token, deadline)
         )
         meta = graph_meta(body, ids, self._own_addresses, self._account)  # an excluded parent: not_found
-        text, source, cut = self._body(body, preview_only)
+        text, source, cut, uncertain = self._body(body, preview_only)
         name, address = _address(body.get("from"))
         has_attachments = body.get("hasAttachments") is True
         return MailDetail(
@@ -1218,6 +1218,7 @@ class GraphMailbox:
             body_source=source,
             body_cut=cut,
             meta=meta,
+            body_uncertain=uncertain,
         )
 
     @staticmethod
@@ -1229,20 +1230,21 @@ class GraphMailbox:
     @staticmethod
     def _body(
         message: dict[str, object], preview_only: bool
-    ) -> tuple[str, Literal["text/plain", "text/html-converted", "none"], bool]:
+    ) -> tuple[str, Literal["text/plain", "text/html-converted", "none"], bool, bool]:
         if preview_only:
-            return _str(message.get("bodyPreview")) or "", "text/plain", True
+            return _str(message.get("bodyPreview")) or "", "text/plain", True, False
         body = message.get("body")
         content = body.get("content") if isinstance(body, dict) else None
         if not isinstance(content, str):
-            return "", "none", False
+            return "", "none", False, False
         if isinstance(body, dict) and body.get("contentType") == "html":
             html, html_cut = cut_html(content)  # L10
-            return html_to_text(html), "text/html-converted", html_cut
+            text, uncertain = convert_html(html, cut=html_cut)
+            return text, "text/html-converted", html_cut, uncertain
         encoded = content.encode("utf-8", "surrogatepass")
         cut = len(encoded) > MAX_TEXT_PART_BYTES  # L10
         text = encoded[:MAX_TEXT_PART_BYTES].decode("utf-8", "ignore") if cut else content
-        return text, "text/plain", cut
+        return text, "text/plain", cut, False
 
     def _attachments(
         self, client: httpx2.Client, token: str, deadline: CallDeadline, path: str, ref: GraphMessageRef
@@ -1872,15 +1874,15 @@ class GraphMailbox:
         try:
             unique = body_text(raw, "uniqueBody")
             if unique is not None:
-                text, source, cut = unique
-                return server_body(text, source, max_chars=max_chars, fetch_cut=cut)
+                text, source, cut, uncertain = unique
+                return server_body(text, source, max_chars=max_chars, fetch_cut=cut, uncertain=uncertain)
             if listed:
                 return None
             found = body_text(raw, "body")
             if found is None:
                 raise MalformedItemError  # a read without either body
-            text, source, cut = found
-            return prepare_body(text, source, subject=subject, max_chars=max_chars, fetch_cut=cut)
+            text, source, cut, uncertain = found
+            return prepare_body(text, source, subject=subject, max_chars=max_chars, fetch_cut=cut, uncertain=uncertain)
         except Exception as exc:
             self._thread_degraded(logs, exc)
             return OMITTED_BODY

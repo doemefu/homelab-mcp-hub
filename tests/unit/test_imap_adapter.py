@@ -153,6 +153,16 @@ def test_get_message_fetches_the_text_part_partially() -> None:
     assert detail.unread is True
 
 
+@pytest.mark.parametrize(
+    ("html", "uncertain"), [(b"<span hidden>x</span>y", False), (b"<span hidden><div>x</span>y</div>", True)]
+)
+def test_get_message_marks_html_with_unreliable_hidden_text(html: bytes, uncertain: bool) -> None:
+    mail = message(9, 5, "html", text=html)
+    mail.bodystructure = (b"text", b"html", (b"charset", b"utf-8"), None, None, b"7bit", len(html), 1, None, None, None)
+    detail = mailbox(server(mail)).get_message(MessageRef("icloud", "INBOX", 7, 9), CallDeadline.start())
+    assert (detail.body_source, detail.body_uncertain) == ("text/html-converted", uncertain)
+
+
 @pytest.mark.parametrize(("validity", "uid"), [(8, 9), (7, 99)])
 def test_changed_uidvalidity_or_missing_uid_is_not_found(validity: int, uid: int) -> None:
     with pytest.raises(ProviderError) as caught:

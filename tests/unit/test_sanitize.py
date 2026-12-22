@@ -246,6 +246,7 @@ def test_html_converter_keeps_constant_state_on_unclosed_tags() -> None:
     parser.feed("<b>x" * 65_536)
     parser.close()
     own = {name: value for name, value in vars(parser).items() if name not in vars(HTMLParser()) and name != "parts"}
+    assert own.pop("_nesting")._open == []  # follows elements inside a hidden region only (test_html_nesting.py)
     counters = [value for value in own.values() if isinstance(value, dict)]  # per-tag counts over a fixed tag set
     assert all(isinstance(value, int | str | bool | type(None) | dict) for value in own.values()), own
     assert all(len(counter) <= 40 for counter in counters)

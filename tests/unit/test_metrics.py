@@ -37,12 +37,18 @@ def test_every_counter_series_starts_at_zero() -> None:
     comments, series = parse(Metrics().render([]))
     tools = [name for name in series if name.startswith("mcp_hub_tool_calls_total")]
     checks = [name for name in series if name.startswith("mcp_hub_token_rejections_total")]
-    assert (len(tools), len(checks)) == (104, 16)
+    html = [name for name in series if name.startswith("mcp_hub_html_bodies_total")]
+    assert (len(tools), len(checks), html) == (
+        104,
+        16,
+        ['mcp_hub_html_bodies_total{result="ok"}', 'mcp_hub_html_bodies_total{result="uncertain"}'],
+    )
     assert set(series.values()) == {0}
     for family, kind in (
         ("mcp_hub_account_status", "gauge"),
         ("mcp_hub_tool_calls_total", "counter"),
         ("mcp_hub_token_rejections_total", "counter"),
+        ("mcp_hub_html_bodies_total", "counter"),
     ):
         assert [c for c in comments if c.startswith(f"# TYPE {family} ")] == [f"# TYPE {family} {kind}"]
         assert len([c for c in comments if c.startswith(f"# HELP {family} ")]) == 1

@@ -53,7 +53,7 @@ tests/
   integration/     the real process on two ports; test_imap.py against GreenMail, test_imap_history.py (mail history and the `get_message_status` scenarios, GreenMail), test_caldav.py against Radicale (marker `provider`)
   support/         keys, tokens, clock, MCP wire helpers, GreenMail and Radicale helpers, IMAP fake, ICS fixture loader, canned DAV answers, log capture
   fixtures/        example registry (neutral ids, no real data), ics/ calendar fixtures, radicale/ test server config
-scripts/           dev_token.py, smoke_image.sh, html_scaling_check.py, provider_services.sh, memory_probe.py, imap_probe.py (development and owner probes, not in the image)
+scripts/           dev_token.py, smoke_image.sh, html_scaling_check.py, html_browser_check.py, provider_services.sh, memory_probe.py, imap_probe.py (development and owner probes, not in the image)
 k8s/               Deployment and Service for namespace apps
 ```
 
@@ -98,6 +98,10 @@ docker run --rm --memory=320m --memory-swap=320m --cpus=1 --read-only --tmpfs /t
 ```
 
 `--max-peak-mib` turns the gate on: every search must return its 50 items with `result_cap` as its only incomplete reason and no account error, the fakes must have served exactly 15,000 candidate rows (5,000 per folder), 50 BODYSTRUCTUREs and 50 body texts per search, and `get_events` must return the pinned full-run values (`GATE_EVENTS`, `GATE_SKIPPED`; update them when the calendar scenario changes). It uses the largest response budget (70,000 characters), so that all 50 items fit. `--time-scale 10` multiplies the hub's time limits by 10 (soft stop, hard and provider limits, body reserve, calendar expansion limits and the 60 s tool timeout); without it a slow CPU cuts the calls short and the peak says nothing. The gate accepts only the full load: `--parallel 2`, the default `--calendars` and `--structure-parts`, and neither `--summary-chunk` nor `--long-from`; run comparisons without `--max-peak-mib`. An exit code of 137 is an OOM kill at the 320 MiB limit. CI measures amd64 with this one scenario; the other scenarios and arm64 stay manual.
+
+### HTML browser check
+
+`scripts/html_browser_check.py` compares the HTML converter and its `uncertain` flag with headless Chrome on 160,000 generated documents (seven sets, synthetic, no network). Run it when `sanitize.py` or `html_nesting.py` changes: `PYTHONPATH=src uv run python scripts/html_browser_check.py --chrome google-chrome`. The sets provoke malformed nesting on purpose, so the shares say nothing about real mail.
 
 ### IMAP probe
 
