@@ -107,7 +107,7 @@ def test_results_are_identical_without_the_cache(raw: bytes) -> None:
 def test_results_are_identical_on_the_property_corpus() -> None:
     rng = random.Random(20261002)  # noqa: S311 - a seeded generator for reproducible test rules
     compared = 0
-    for _ in range(600):
+    for _ in range(1_200):
         text, start = _random_rule(rng)
         raw = obj(text, start.strftime("%Y%m%dT%H%M%SZ"))
         try:
