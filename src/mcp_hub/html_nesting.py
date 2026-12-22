@@ -53,8 +53,8 @@ class NestingCheck:
     """Bounded state: at most `MAX_DEPTH` open elements, and nothing is followed any more once `uncertain` is set."""
 
     __slots__ = (
-        "_body_closed", "_form", "_implied_p", "_once", "_open", "_outer_p", "_p", "_root", "_started", "_tables",
-        "uncertain",
+        "_body_closed", "_implied_p", "_once", "_open", "_outer_once", "_outer_p", "_p", "_root", "_started",
+        "_tables", "uncertain",
     )  # fmt: skip
 
     def __init__(self) -> None:
@@ -65,7 +65,7 @@ class NestingCheck:
         self._p = _NO_P  # index in `_open` of the p that a block start tag would close
         self._implied_p = False  # such a p was closed, so its own end tag may still follow
         self._outer_p = False  # state outside the region
-        self._form = False
+        self._outer_once: set[str] = set()
         self._tables = 0
         self._started = False  # the body has begun
         self._body_closed = False
@@ -77,8 +77,8 @@ class NestingCheck:
             self._outer_p = False
         if tag == "table":
             self._tables += 1
-        elif tag == "form":
-            self._form = True
+        elif tag in _NOT_NESTED:
+            self._outer_once.add(tag)
         if tag not in _BEFORE_BODY:
             self._started = True
 
@@ -87,8 +87,8 @@ class NestingCheck:
             self._outer_p = False
         if tag == "table":
             self._tables = max(self._tables - 1, 0)
-        elif tag == "form":
-            self._form = False
+        else:
+            self._outer_once.discard(tag)
 
     def visible_text(self, data: str) -> None:
         if self._started and not self._body_closed:
@@ -103,7 +103,7 @@ class NestingCheck:
             return
         if (
             (tag in _NEEDS_TABLE and not self._tables)  # a browser drops this tag
-            or (tag == "form" and self._form)  # and this one
+            or (tag == "form" and "form" in self._outer_once)  # and this one
             or (tag in _DOCUMENT and self._started)  # and hides the whole document for this one
         ):
             self.uncertain = True
@@ -121,8 +121,11 @@ class NestingCheck:
         self._open = []
         self._body_closed |= self._root in _DOCUMENT
 
-    def start(self, tag: str) -> None:
-        """A start tag inside the region (no void element)."""
+    def start(self, tag: str, *, hiding: bool = False) -> None:
+        """A start tag inside the region (no void element). A `hiding` body or html tag hides the whole document in a
+        browser, wherever it stands; without a hiding attribute it is ignored."""
+        if hiding and tag in _DOCUMENT and self._root not in _DOCUMENT:
+            self.uncertain = True
         if self.uncertain or self._root in _RAW_ROOTS:
             return
         if not self._open or self._breaks_nesting(tag):
@@ -166,7 +169,7 @@ class NestingCheck:
             self._close_implied(placement[0])
             return self._open[-1][0] not in placement[1]
         top = self._open[-1][0]
-        if tag in self._once or (tag == "form" and self._form) or (tag in _HEADINGS and top in _HEADINGS):
+        if tag in self._once or tag in self._outer_once or (tag in _HEADINGS and top in _HEADINGS):
             return True
         if top in _TABLE_PARTS and (tag == "table" or (tag not in _ALLOWED_IN_TABLE and self._only_table_parts())):
             return True

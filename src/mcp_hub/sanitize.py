@@ -238,7 +238,7 @@ class _TextExtractor(HTMLParser):
                 self._close_region(implied=True)  # the body starts here; handle the tag as visible content
             else:
                 if tag not in _VOID_ELEMENTS and tag not in _RAW_TEXT and not (self_closing and self._region == "svg"):
-                    self._nesting.start(tag)
+                    self._nesting.start(tag, hiding=tag in ("body", "html") and _hidden(attrs))
                 self._start_in_region(tag)
                 return
         if tag in _BLOCK_ELEMENTS:

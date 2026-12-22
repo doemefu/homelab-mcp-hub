@@ -47,6 +47,9 @@ def test_generated_well_formed_documents_are_not_flagged() -> None:
         "<svg viewBox='0 0 1 1'><g><path d='M0'/></g></svg>Hello",
         "<noscript><p>x</noscript>Hello",
         "<body hidden><p>x</p></body></html>\n",
+        "<html hidden><head></head><body hidden>x</body></html>\n",
+        "<div hidden><html><head><title>T</title></head><body>x</body></html></div>Hello",  # a quoted document
+        "<a href='#'>z</a><span hidden>x<a href='#'>y</a></span>Hello",
         "<!doctype html>\n<html>\n<head><title>T</title></head>\n<body style='display:none'>\n<p>x</p>\n</body>\n</html>",
         "<p hidden>x",  # the end tag of p may be omitted
         "<div hidden>" + "<div>" * 100 + "x" + "</div>" * 100 + "</div>Hello",
@@ -91,6 +94,11 @@ def test_agreeing_documents_are_not_flagged(html: str) -> None:
         # A hidden body that comes late hides the text before it as well.
         "<p>y</p><body hidden>x",
         "y<html hidden>x",
+        "<div hidden>x<body hidden></body></div>y",
+        "<div hidden>x<html style='display:none'></html></div>y",
+        # An element outside that the browser closes, together with the hidden element, at the inner start tag.
+        "<a href='#'>z<span hidden>x<a href='#'>y</a></span></a>",
+        "<button>z<span hidden>x<button>y</button></span></button>",
         # The converter gives up and hides the rest.
         "<div hidden><select><option>x</select></div>y",
         "<script><!--<script></script>x</script>-->y",
