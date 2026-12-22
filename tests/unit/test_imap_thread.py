@@ -450,6 +450,27 @@ def test_one_hostile_member_degrades_only_itself(
     assert [json.loads(line)["exception"] for line in provider_log.lines] == ["ValueError"]
 
 
+def test_unreliable_hidden_text_is_passed_on() -> None:
+    """A body cut at 64 KiB inside a style or hidden element is not marked for its missing end."""
+    html, large = structure((b"text", b"html")), structure((b"text", b"html"), size=300_000)
+    style, hidden = (start.ljust(65_536, b"x") for start in (b"<p>y</p><style>", b"<p>y</p><div hidden>"))
+    server = gmail(
+        all_mail=[
+            msg(1, 40, "clean", thrid=THREAD, text=b"<span hidden>x</span>y", bodystructure=html),
+            msg(2, 30, "marked", thrid=THREAD, text=b"<span hidden><div>x</span>y</div>", bodystructure=html),
+            msg(3, 20, "cut style", thrid=THREAD, text=style, bodystructure=large),
+            msg(4, 10, "cut hidden", thrid=THREAD, text=hidden, bodystructure=large),
+        ]
+    )
+    members = by_subject(thread(server, key=gmail_key()))
+    assert {subject: (member.body.uncertain, member.body.cut) for subject, member in members.items()} == {
+        "clean": (False, False),
+        "marked": (True, False),
+        "cut style": (False, True),
+        "cut hidden": (False, True),
+    }
+
+
 @pytest.mark.parametrize("cause", ["fetch no", "soft stop", "decode"])
 def test_body_not_read_after_its_structure_has_source_none(cause: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """§5.2 "Bodies", final review I-1: once BODYSTRUCTURE was read, a body whose text was not read (the section

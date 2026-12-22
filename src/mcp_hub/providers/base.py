@@ -118,7 +118,7 @@ class MailDetail:
     body_source: Literal["text/plain", "text/html-converted", "none"]
     body_cut: bool  # the text part exceeded the 256 KiB inbound limit
     meta: MailMeta = MailMeta()
-    body_uncertain: bool = False  # malformed HTML: hidden and visible text could not be told apart reliably (#13)
+    body_uncertain: bool = False  # hidden and visible text could not be told apart reliably (#13)
 
 
 SearchKey = Literal["TEXT", "FROM", "TO", "SUBJECT"]
@@ -269,7 +269,7 @@ class ThreadBody:
     original_chars: int | None  # None for a server cut ("server") and for an omitted body
     cut: bool  # the 64 KiB fetch, a Graph body cap (raw HTML, text) or the BODY_KEEP_FACTOR * max_chars keep cut it
     omitted: bool  # not read
-    uncertain: bool = False  # malformed HTML: hidden and visible text could not be told apart reliably (#13)
+    uncertain: bool = False  # hidden and visible text could not be told apart reliably (#13)
 
     def __post_init__(self) -> None:
         if self.omitted and (self.text or self.quote_removal != "none"):

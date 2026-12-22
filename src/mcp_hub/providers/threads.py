@@ -179,7 +179,7 @@ def prepare_body(
     subject: str | None,
     max_chars: int,
     fetch_cut: bool,
-    uncertain: bool = False,
+    uncertain: bool,
 ) -> ThreadBody:
     """A decoded (and HTML-converted) body: CRLF → LF and NBSP/U+202F → space, counted, quotes removed, kept.
 
@@ -190,9 +190,7 @@ def prepare_body(
     return _kept(removed, source, mode, len(normalised), max_chars=max_chars, fetch_cut=fetch_cut, uncertain=uncertain)
 
 
-def server_body(
-    text: str, source: BodySource, *, max_chars: int, fetch_cut: bool, uncertain: bool = False
-) -> ThreadBody:
+def server_body(text: str, source: BodySource, *, max_chars: int, fetch_cut: bool, uncertain: bool) -> ThreadBody:
     """A body whose history the server already removed (Graph `uniqueBody`): not counted, not scanned for quotes."""
     return _kept(
         _normalised(text), source, "server", None, max_chars=max_chars, fetch_cut=fetch_cut, uncertain=uncertain

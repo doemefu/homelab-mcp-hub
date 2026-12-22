@@ -212,29 +212,33 @@ QUOTED = (
 
 
 def test_prepare_body_counts_before_removal_and_keeps_four_times() -> None:
-    body = prepare_body(QUOTED, "text/plain", subject="Re: plan", max_chars=200, fetch_cut=False)
+    body = prepare_body(QUOTED, "text/plain", subject="Re: plan", max_chars=200, fetch_cut=False, uncertain=False)
     normalised = QUOTED.replace("\r\n", "\n").replace("\u00a0", " ")
     assert body.original_chars == len(normalised)  # counted after CRLF/NBSP normalisation, before quote removal
     assert (body.text, body.quote_removal, body.source) == ("Thanks, see below.", "heuristic", "text/plain")
     assert (body.cut, body.omitted) == (False, False)
-    plain = prepare_body("a\u202fb\r\nc", "text/html-converted", subject=None, max_chars=200, fetch_cut=True)
+    plain = prepare_body(
+        "a\u202fb\r\nc", "text/html-converted", subject=None, max_chars=200, fetch_cut=True, uncertain=False
+    )
     assert (plain.text, plain.quote_removal, plain.original_chars, plain.cut) == ("a b\nc", "none", 5, True)
     long = "x" * (BODY_KEEP_FACTOR * 200 + 1)
-    kept = prepare_body(long, "text/plain", subject=None, max_chars=200, fetch_cut=False)
+    kept = prepare_body(long, "text/plain", subject=None, max_chars=200, fetch_cut=False, uncertain=False)
     assert (len(kept.text), kept.cut, kept.original_chars) == (BODY_KEEP_FACTOR * 200, True, len(long))
-    exact = prepare_body(long[:-1], "text/plain", subject=None, max_chars=200, fetch_cut=False)
+    exact = prepare_body(long[:-1], "text/plain", subject=None, max_chars=200, fetch_cut=False, uncertain=False)
     assert (len(exact.text), exact.cut) == (800, False)
-    empty = prepare_body("", "none", subject=None, max_chars=200, fetch_cut=False)
+    empty = prepare_body("", "none", subject=None, max_chars=200, fetch_cut=False, uncertain=False)
     assert (empty.text, empty.quote_removal, empty.original_chars, empty.omitted) == ("", "none", 0, False)
 
 
 def test_server_body_has_no_original_chars() -> None:
-    body = server_body("Reply\r\nonly\u00a0text", "text/html-converted", max_chars=200, fetch_cut=False)
+    body = server_body(
+        "Reply\r\nonly\u00a0text", "text/html-converted", max_chars=200, fetch_cut=False, uncertain=False
+    )
     assert (body.text, body.quote_removal, body.original_chars) == ("Reply\nonly text", "server", None)
     assert (body.source, body.cut, body.omitted) == ("text/html-converted", False, False)
-    cut = server_body("y" * 900, "text/plain", max_chars=200, fetch_cut=False)
+    cut = server_body("y" * 900, "text/plain", max_chars=200, fetch_cut=False, uncertain=False)
     assert (len(cut.text), cut.cut) == (800, True)
-    assert server_body("z", "text/plain", max_chars=200, fetch_cut=True).cut
+    assert server_body("z", "text/plain", max_chars=200, fetch_cut=True, uncertain=False).cut
 
 
 def test_thread_copy_defaults() -> None:

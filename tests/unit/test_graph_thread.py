@@ -376,6 +376,22 @@ def test_unique_body_text_and_html() -> None:
     assert not page.truncated
 
 
+def test_unreliable_hidden_text_is_passed_on() -> None:
+    """From `uniqueBody` in the list and from `body` of a single read; a clean body next to them stays unmarked."""
+    html = body_object("<span hidden><div>x</span>y</div>", "html")
+    items = [
+        thread_item(3, uniqueBody=html),
+        without(thread_item(2), "uniqueBody"),
+        thread_item(1, uniqueBody=body_object("<span hidden>x</span>y", "html")),
+    ]
+    page = thread(Server(values(*items), reads={gid(2): js({"uniqueBody": None, "body": html})}))
+    assert [(m.body.quote_removal, m.body.uncertain) for m in page.members] == [
+        ("server", False),
+        ("none", True),
+        ("server", True),
+    ]
+
+
 def test_unique_body_cut_64_kib() -> None:
     # 20,000 four-byte characters are 80,000 bytes: the 64 KiB cut leaves 16,384, below the 4 x 5,000 keep.
     item = thread_item(1, uniqueBody=body_object("\U0001f600" * 20_000))
