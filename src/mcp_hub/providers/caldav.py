@@ -616,18 +616,22 @@ def _read_line(line: bytes) -> tuple[str, bytes] | None:
         return None
     if boundary:  # never left out: the nesting would change
         return name, name.encode() + b":" + _component_name(content.group(3))
+    if name == "ORGANIZER" and content.group(2).endswith(b"\\"):
+        return None  # icalendar escapes the colon there, so the address would be cut in another place
     written: dict[str, bytes] = {}  # one per parameter, the last one, as icalendar reads a repeated one
     for parameter in _PARAMETER.finditer(content.group(2)):
         raw = parameter.group(1)
         # A backslash before ";" or ":" escapes it for icalendar, so the line would be split elsewhere.
         if not lenient and raw.endswith(b"\\"):
             raise ObjectSkippedError("rule_refused")
-        key, _, value = raw.partition(b"=")
+        key, separator, value = raw.partition(b"=")
         key_name, value = _name(key), value.strip()
         if key_name == "VALUE":  # a type the property cannot have is left out: its default parser applies
             value_type = value.decode("utf-8", "replace").strip('" \t').upper()
             passed = value_type.encode() if value_type in cast(frozenset[str], allowed) else None
         elif key_name in _KEPT_PARAMETERS.get(name, ()):
+            if key_name == "TZID" and not separator:  # not the same as an empty one: the line is damaged
+                raise ObjectSkippedError("rule_refused")
             passed = _parameter(key_name, value)
         else:
             continue
@@ -649,15 +653,24 @@ def _prescreen(ics: bytes) -> bytes:
     ics = _normalise_line_boundaries(ics)  # before anything reads it; the result is also what gets parsed
     kept = bytearray()
     lines = vevents = vtimezones = rdates = exdates = rule_separators = 0
+    zone_depth = 0  # open components from a VTIMEZONE on
     for match in _LINE.finditer(_unfold(ics)):
-        found = _read_line(match.group(0))
+        raw = match.group(0)
+        found = _read_line(raw)
         if found is None:
+            # In a time zone a line without a colon may be the rest of a damaged rule, which would change times.
+            if zone_depth and b":" not in raw and raw.strip():
+                raise ObjectSkippedError("rule_refused")
             continue
         name, line = found
         kept += line + b"\r\n"
         lines += 1
         if len(kept) > MAX_OBJECT_BYTES or lines > MAX_LINES_PER_OBJECT:
             raise ObjectSkippedError("object_too_large")
+        if zone_depth and name in ("BEGIN", "END"):
+            zone_depth += 1 if name == "BEGIN" else -1
+        elif _BEGIN_VTIMEZONE.match(line):
+            zone_depth = 1
         if _BEGIN_VEVENT.match(line):
             vevents += 1
         elif _BEGIN_VTIMEZONE.match(line):

@@ -242,7 +242,12 @@ def test_icalendar_reads_every_written_line_as_the_hub_does() -> None:
         read_name, read_parameters, read_value = Contentline(found[1].decode()).raw_parts()
         assert read_name == found[0], line
         assert set(read_parameters) == keys, line
-        assert all(isinstance(value, str) for value in read_parameters.values()), line
+        for parameter in caldav._PARAMETER.finditer(intended.group(2)):
+            key, _, value = parameter.group(1).decode().partition("=")
+            text = value.strip('"')
+            assert isinstance(read_parameters[key], str), line
+            if key in ("VALUE", "RANGE") or not ("\\" in text or "^" in text):  # those are unescaped
+                assert read_parameters[key] == text, line
         assert read_value == intended.group(3).decode(), line
         checked += 1
         with_parameters += bool(keys)
@@ -275,8 +280,8 @@ def test_a_name_that_cannot_be_passed_on_is_left_out(name: str) -> None:
 
 def test_a_parameter_cannot_move_where_the_value_starts(parsed: list[bytes]) -> None:
     [found] = run(obj("ORGANIZER;CN=a\\\\:;VALUE=RECUR:FREQ=YEARLY;BYSETPOS=1,1"))
-    assert found.organizer_address == ";VALUE=RECUR:FREQ=YEARLY;BYSETPOS=1,1"
-    assert b'ORGANIZER;CN="a\\\\":;VALUE=RECUR:' in parsed[0]
+    assert (found.organizer_name, found.organizer_address) == (None, None)
+    assert b"ORGANIZER" not in parsed[0]
 
 
 @pytest.mark.parametrize(
@@ -289,6 +294,8 @@ def test_a_parameter_cannot_move_where_the_value_starts(parsed: list[bytes]) -> 
         "DTSTART;TZID=Europe/Zurich,Europe/London:20261020T100000",
         f"DTSTART;TZID={'a' * 1025}:20261020T100000",
         "EXDATE;TZID=a\x01:20261020T100000",
+        "DTSTART;TZID:20261020T100000",
+        "EXDATE;TZID:20261020T100000",
     ],
 )
 def test_a_time_zone_name_that_cannot_be_passed_on_refuses_the_object(line: str, parsed: list[bytes]) -> None:
@@ -336,6 +343,23 @@ def test_an_unreadable_date_line_in_a_time_zone_refuses_the_object() -> None:
     with pytest.raises(ObjectSkippedError) as caught:
         run(zone_object('RDATE;VALUE="DATE-TIME:19810329T020000'))
     assert caught.value.reason == "rule_refused"
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [["RRULE:FREQ=YEARLY;BYMONTH=10;", "BYDAY=-1SU"], ["TZNAME"], ["X-A;B"]],
+    ids=["split-rule", "bare-word", "parameters-only"],
+)
+def test_a_line_without_a_colon_in_a_time_zone_refuses_the_object(lines: list[str], parsed: list[bytes]) -> None:
+    with pytest.raises(ObjectSkippedError) as caught:
+        run(zone_object(*lines))
+    assert caught.value.reason == "rule_refused"
+    assert parsed == []
+
+
+def test_blank_lines_in_a_time_zone_and_bare_words_after_it_are_left_out() -> None:
+    raw = zone_object("", "").replace(b"SUMMARY:", b"STATUS\r\nSUMMARY:")
+    assert run(raw) == run(obj())
 
 
 @pytest.mark.parametrize("line", ["STATUS", "Uid", 'DESCRIPTION;X-A="a:b', 'ATTENDEE;X-A="a:b'])
@@ -391,20 +415,20 @@ def starts(raw: bytes) -> list[str]:
     return [event.start.isoformat() for event in run(raw)]
 
 
-def zone(tzid: str) -> list[str]:
+def zone(tzid: str, standard: str = "+0100", daylight: str = "+0200") -> list[str]:
     return [
         "BEGIN:VTIMEZONE",
         f"TZID:{tzid}",
         "BEGIN:STANDARD",
         "DTSTART:16010101T030000",
-        "TZOFFSETFROM:+0200",
-        "TZOFFSETTO:+0100",
+        f"TZOFFSETFROM:{daylight}",
+        f"TZOFFSETTO:{standard}",
         "RRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=-1SU;BYMONTH=10",
         "END:STANDARD",
         "BEGIN:DAYLIGHT",
         "DTSTART:16010101T020000",
-        "TZOFFSETFROM:+0100",
-        "TZOFFSETTO:+0200",
+        f"TZOFFSETFROM:{standard}",
+        f"TZOFFSETTO:{daylight}",
         "RRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=-1SU;BYMONTH=3",
         "END:DAYLIGHT",
         "END:VTIMEZONE",
@@ -469,9 +493,9 @@ def test_a_google_style_series_follows_the_calendar_time_zone(wr_zone: str, star
 
 
 def test_an_exchange_style_series_with_an_exclusion_and_a_moved_instance() -> None:
-    tzid = "W. Europe Standard Time"
+    tzid = "Customized Time Zone"  # offsets unlike the floating zone's: a lost TZID shows
     raw = calendar(
-        *zone(tzid),
+        *zone(tzid, "-0500", "-0400"),
         "BEGIN:VEVENT",
         "UID:exchange@example.test",
         'ORGANIZER;CN="Doe, Jane":MAILTO:jane@example.test',
@@ -489,7 +513,19 @@ def test_an_exchange_style_series_with_an_exclusion_and_a_moved_instance() -> No
         "SUMMARY;LANGUAGE=en-US:Planning",
         "END:VEVENT",
     )
-    assert starts(raw) == ["2026-10-20T10:00:00+02:00", "2026-11-03T14:00:00+01:00"]
+    assert starts(raw) == ["2026-10-20T16:00:00+02:00", "2026-11-03T20:00:00+01:00"]
+
+
+def test_a_quoted_time_zone_display_name_keeps_its_zone() -> None:
+    raw = calendar(
+        *zone("(UTC+01:00) Amsterdam\\, Berlin\\, Bern", "+0500", "+0600"),
+        "BEGIN:VEVENT",
+        "UID:display-name@example.test",
+        'DTSTART;TZID="(UTC+01:00) Amsterdam, Berlin, Bern":20261020T100000',
+        "DURATION:PT1H",
+        "END:VEVENT",
+    )
+    assert starts(raw) == ["2026-10-20T06:00:00+02:00"]
 
 
 def test_a_time_zone_name_with_a_backslash_keeps_its_zone() -> None:
