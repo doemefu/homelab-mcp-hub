@@ -221,6 +221,8 @@ class _TextExtractor(HTMLParser):
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in _VOID_ELEMENTS:
+            if self._region is not None and self._raw is None:
+                self._nesting.start(tag, void=True)
             if tag in _BLOCK_ELEMENTS and self._visible():
                 self.parts.append("\n")
             return
@@ -237,8 +239,9 @@ class _TextExtractor(HTMLParser):
             if self._region == "head" and not self._bound_total and (tag == "body" or tag not in _HEAD_CONTENT):
                 self._close_region(implied=True)  # the body starts here; handle the tag as visible content
             else:
-                if tag not in _VOID_ELEMENTS and tag not in _RAW_TEXT and not (self_closing and self._region == "svg"):
-                    self._nesting.start(tag, hiding=tag in ("body", "html") and _hidden(attrs))
+                if tag not in _RAW_TEXT:
+                    hiding = tag in ("body", "html") and _hidden(attrs)
+                    self._nesting.start(tag, hiding=hiding, void=tag in _VOID_ELEMENTS, self_closing=self_closing)
                 self._start_in_region(tag)
                 return
         if tag in _BLOCK_ELEMENTS:

@@ -30,6 +30,16 @@ _IMPLIED_IN_TABLE: Final = _IMPLIED | _NEEDS_TABLE
 # End tags that close open elements with an omitted end tag. Any other end tag must match the innermost element.
 _BLOCK_ENDS: Final = _CLOSES_P | _SCOPES | _TABLE_PARTS | {"li", "dd", "dt"}
 _NOT_NESTED: Final = frozenset({"a", "nobr", "button", "form"})  # a second one closes, or is dropped for, the first
+_FOREIGN: Final = frozenset({"svg", "math"})
+_HTML_IN_SVG: Final = frozenset({"foreignobject", "desc"})  # HTML is allowed inside these
+# HTML start tags that end an svg or math element (HTML standard, "parsing main inFOREIGN"; font is left out).
+_BREAKOUT: Final = _HEADINGS | frozenset(
+    {
+        "b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em", "embed", "head", "hr",
+        "i", "img", "li", "listing", "menu", "meta", "nobr", "ol", "p", "pre", "ruby", "s", "small", "span", "strong",
+        "strike", "sub", "sup", "table", "tt", "u", "ul", "var",
+    }
+)  # fmt: skip
 _ALLOWED_IN_TABLE: Final = frozenset({"style", "script", "template"})
 _RAW_ROOTS: Final = frozenset(  # their content is text, not markup
     {"script", "style", "iframe", "noscript", "textarea", "title", "xmp", "noembed", "noframes"}
@@ -60,7 +70,7 @@ class NestingCheck:
     def __init__(self) -> None:
         self.uncertain = False
         self._open: list[tuple[str, int]] = []  # inside the region: (tag, the value of `_p` before it)
-        self._once: set[str] = set()  # those of `_NOT_NESTED` that are open
+        self._once: set[str] = set()  # those of `_NOT_NESTED` and `_HTML_IN_SVG` that are open
         self._root = ""  # tag of the hidden element
         self._p = _NO_P  # index in `_open` of the p that a block start tag would close
         self._implied_p = False  # such a p was closed, so its own end tag may still follow
@@ -121,12 +131,13 @@ class NestingCheck:
         self._open = []
         self._body_closed |= self._root in _DOCUMENT
 
-    def start(self, tag: str, *, hiding: bool = False) -> None:
-        """A start tag inside the region (no void element). A `hiding` body or html tag hides the whole document in a
-        browser, wherever it stands; without a hiding attribute it is ignored."""
-        if hiding and tag in _DOCUMENT and self._root not in _DOCUMENT:
+    def start(self, tag: str, *, hiding: bool = False, void: bool = False, self_closing: bool = False) -> None:
+        """A start tag inside the region. A `hiding` body or html tag hides the whole document in a browser, wherever
+        it stands; without a hiding attribute it is ignored."""
+        foreign = self._root in _FOREIGN and not self._once & _HTML_IN_SVG
+        if (hiding and tag in _DOCUMENT and self._root not in _DOCUMENT) or (foreign and tag in _BREAKOUT):
             self.uncertain = True
-        if self.uncertain or self._root in _RAW_ROOTS:
+        if self.uncertain or void or (foreign and self_closing) or self._root in _RAW_ROOTS:
             return
         if not self._open or self._breaks_nesting(tag):
             self.uncertain = True
@@ -194,7 +205,7 @@ class NestingCheck:
             self._p = len(self._open) - 1
         elif tag in _SCOPES:
             self._p = _NO_P
-        if tag in _NOT_NESTED:
+        if tag in _NOT_NESTED or tag in _HTML_IN_SVG:
             self._once.add(tag)
 
     def _pop(self) -> None:

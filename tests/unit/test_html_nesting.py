@@ -45,6 +45,7 @@ def test_generated_well_formed_documents_are_not_flagged() -> None:
         "<div hidden><p>a<div>b</div></p></div>Hello",  # the p ends before the inner div; harmless
         "<div hidden><!-- <b> --><br><img src='x'><script>'</div>'</script></div>Hello",
         "<svg viewBox='0 0 1 1'><g><path d='M0'/></g></svg>Hello",
+        "<svg><desc>x</desc><foreignObject><div><p>x</p><br/></div></foreignObject><path d='M0'/></svg>Hello",
         "<noscript><p>x</noscript>Hello",
         "<body hidden><p>x</p></body></html>\n",
         "<html hidden><head></head><body hidden>x</body></html>\n",
@@ -96,6 +97,11 @@ def test_agreeing_documents_are_not_flagged(html: str) -> None:
         "y<html hidden>x",
         "<div hidden>x<body hidden></body></div>y",
         "<div hidden>x<html style='display:none'></html></div>y",
+        # HTML inside svg ends the svg.
+        "<svg><body hidden/></svg>y",
+        "<svg><p>y</p></svg>",
+        "<svg><g/><div/>y</svg>",
+        "<svg><img src='x'/>y</svg>",
         # An element outside that the browser closes, together with the hidden element, at the inner start tag.
         "<a href='#'>z<span hidden>x<a href='#'>y</a></span></a>",
         "<button>z<span hidden>x<button>y</button></span></button>",

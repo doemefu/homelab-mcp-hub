@@ -30,7 +30,7 @@ COMMON = ("div", "span", "p", "td", "tr", "li", "b", "a", "font", "table", "ul",
 SAME_NAME = ("div", "span", "b", "a", "p", "li", "td", "form", "font", "x-foo")
 BROAD = (*COMMON, *PHRASING, *BLOCKS, "form", "ol", "dl", "dt", "dd", "tbody", "thead", "th", "caption", "nav")
 BROAD += ("article", "figure", "details", "summary", "marquee", "template", "body", "h3", "address", "fieldset", "main")
-BROAD += ("textarea", "br", "img", "hr", "head", "style", "code", "sub", "sup", "nobr")
+BROAD += ("svg", "textarea", "br", "img", "hr", "head", "style", "code", "sub", "sup", "nobr")
 # A browser closes an open p at the start of one of these.
 CLOSES_P = {*BLOCKS, "table", "ul", "dl", "form"}
 Tokens = list[str]  # start tags, end tags and text, in document order
