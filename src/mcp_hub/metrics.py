@@ -54,8 +54,8 @@ def _label(value: str) -> str:
 
 
 class Metrics:
-    """Counters of finished tool calls, refused requests and converted HTML bodies. Values outside the enums are never emitted: an unknown
-    tool is dropped, an unknown outcome counts as `error`, an unknown check as `internal`."""
+    """Counters of finished tool calls, refused requests and converted HTML bodies. Values outside the enums are never
+    emitted: an unknown tool is dropped, an unknown outcome counts as `error`, an unknown check as `internal`."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()

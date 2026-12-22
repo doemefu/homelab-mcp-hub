@@ -34,7 +34,9 @@ _ALLOWED_IN_TABLE: Final = frozenset({"style", "script", "template"})
 _RAW_ROOTS: Final = frozenset(  # their content is text, not markup
     {"script", "style", "iframe", "noscript", "textarea", "title", "xmp", "noembed", "noframes"}
 )
-_OPTIONAL_END: Final = _IMPLIED | _NEEDS_TABLE | {"html", "head", "body"}
+_DOCUMENT: Final = frozenset({"html", "body"})
+_BEFORE_BODY: Final = frozenset({"html", "head", "meta", "link", "base", "title"})
+_OPTIONAL_END: Final = _IMPLIED | _NEEDS_TABLE | _DOCUMENT | {"head"}
 # Start tag: the open elements it closes, and the elements it must then be placed in.
 _PLACEMENT: Final[dict[str, tuple[frozenset[str], frozenset[str]]]] = {
     "li": (_IMPLIED, frozenset({"ul", "ol", "menu", "dir"})),
@@ -51,7 +53,8 @@ class NestingCheck:
     """Bounded state: at most `MAX_DEPTH` open elements, and nothing is followed any more once `uncertain` is set."""
 
     __slots__ = (
-        "_body_closed", "_form", "_implied_p", "_once", "_open", "_outer_p", "_p", "_root", "_tables", "uncertain",
+        "_body_closed", "_form", "_implied_p", "_once", "_open", "_outer_p", "_p", "_root", "_started", "_tables",
+        "uncertain",
     )  # fmt: skip
 
     def __init__(self) -> None:
@@ -64,6 +67,7 @@ class NestingCheck:
         self._outer_p = False  # state outside the region
         self._form = False
         self._tables = 0
+        self._started = False  # the body has begun
         self._body_closed = False
 
     def visible_start(self, tag: str) -> None:
@@ -75,6 +79,8 @@ class NestingCheck:
             self._tables += 1
         elif tag == "form":
             self._form = True
+        if tag not in _BEFORE_BODY:
+            self._started = True
 
     def visible_end(self, tag: str) -> None:
         if tag in _BLOCK_ENDS:
@@ -85,14 +91,21 @@ class NestingCheck:
             self._form = False
 
     def visible_text(self, data: str) -> None:
-        if self._body_closed and data.strip():  # a browser keeps a hidden body open to the end of the document
-            self.uncertain = True
+        if self._started and not self._body_closed:
+            return
+        if data.strip():
+            self._started = True
+            self.uncertain |= self._body_closed  # a browser keeps a hidden body open to the end of the document
 
     def open_region(self, tag: str) -> None:
         """The hidden element itself."""
         if self.uncertain:
             return
-        if (tag in _NEEDS_TABLE and not self._tables) or (tag == "form" and self._form):  # a browser drops this tag
+        if (
+            (tag in _NEEDS_TABLE and not self._tables)  # a browser drops this tag
+            or (tag == "form" and self._form)  # and this one
+            or (tag in _DOCUMENT and self._started)  # and hides the whole document for this one
+        ):
             self.uncertain = True
             return
         if tag in _CLOSES_P:
@@ -106,7 +119,7 @@ class NestingCheck:
         if self._open and not implied:
             self.uncertain = True
         self._open = []
-        self._body_closed |= self._root in ("body", "html")
+        self._body_closed |= self._root in _DOCUMENT
 
     def start(self, tag: str) -> None:
         """A start tag inside the region (no void element)."""

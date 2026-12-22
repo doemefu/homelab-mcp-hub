@@ -47,6 +47,7 @@ def test_generated_well_formed_documents_are_not_flagged() -> None:
         "<svg viewBox='0 0 1 1'><g><path d='M0'/></g></svg>Hello",
         "<noscript><p>x</noscript>Hello",
         "<body hidden><p>x</p></body></html>\n",
+        "<!doctype html>\n<html>\n<head><title>T</title></head>\n<body style='display:none'>\n<p>x</p>\n</body>\n</html>",
         "<p hidden>x",  # the end tag of p may be omitted
         "<div hidden>" + "<div>" * 100 + "x" + "</div>" * 100 + "</div>Hello",
     ],
@@ -87,6 +88,9 @@ def test_agreeing_documents_are_not_flagged(html: str) -> None:
         "<head>y</head>",
         # A hidden body stays hidden after its end tag.
         "<body hidden>x</body>y",
+        # A hidden body that comes late hides the text before it as well.
+        "<p>y</p><body hidden>x",
+        "y<html hidden>x",
         # The converter gives up and hides the rest.
         "<div hidden><select><option>x</select></div>y",
         "<script><!--<script></script>x</script>-->y",

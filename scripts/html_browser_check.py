@@ -276,7 +276,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Compare the HTML converter and its flag with headless Chrome.")
     parser.add_argument("--chrome", default="google-chrome")
     parser.add_argument("--count", type=int, help="documents per set instead of the default")
-    parser.add_argument("--list", type=int, default=0, metavar="N", help="print the index of up to N misjudged documents")
+    parser.add_argument("--list", type=int, default=0, metavar="N", help="print up to N misjudged indexes")
     parser.add_argument("--show", nargs=2, metavar=("SET", "INDEX"), help="print one generated document and stop")
     args = parser.parse_args()
     if args.show:

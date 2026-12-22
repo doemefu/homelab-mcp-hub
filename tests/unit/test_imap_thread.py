@@ -435,7 +435,9 @@ def test_one_hostile_member_degrades_only_itself(
     if stage == "decode":
         monkeypatch.setattr(imap_thread, "decode_part", lambda data, part: (explode(data), decode(data, part))[1])
     elif stage == "html":
-        monkeypatch.setattr(imap_thread, "convert_html", lambda text, *, cut: (explode(text), convert(text, cut=cut))[1])
+        monkeypatch.setattr(
+            imap_thread, "convert_html", lambda text, *, cut: (explode(text), convert(text, cut=cut))[1]
+        )
     else:
         monkeypatch.setattr(
             threads, "remove_quotes", lambda text, *, subject: (explode(text), remove(text, subject=subject))[1]
