@@ -69,6 +69,7 @@ from mcp_hub.providers.imap_session import (
     _aware,
     _bound_entry,
     _detail_folder,
+    _ended,
     _examine_bound,
     _field_complete,
     _flags,
@@ -981,16 +982,6 @@ def _candidate(
     fields = _PARTICIPANT_FIELDS[copy.summary.meta.direction]
     hidden = cut and not all(_ended(block, name) for name in fields)
     return _Candidate(entry, (entry.raw_name, uidvalidity, uid), replace(copy, summary=unkeyed), hidden)
-
-
-def _ended(block: bytes, name: bytes) -> bool:
-    """Whether a cut block holds the field `name` and it ended before the cut; a field the block does not hold may
-    lie past the cut (HEADER.FIELDS returns the fields in message order)."""
-    held = any(
-        line[:1] not in (b" ", b"\t") and line.partition(b":")[0].strip().lower() == name
-        for line in block.split(b"\r\n")
-    )
-    return held and _field_complete(block, name)
 
 
 def _join(state: _Members, anchor: ThreadCopy, candidates: Sequence[_Candidate]) -> None:

@@ -6,7 +6,7 @@ The hub runs as one pod in namespace `apps`, deployed by Flux from this reposito
 
 | File | Content |
 |------|---------|
-| `k8s/deployment.yaml` | Deployment `mcp-hub`: 1 replica, `Recreate`, uid/gid 10001, read-only root filesystem, all capabilities dropped, `RuntimeDefault` seccomp, no service-account token, probes on port 8084, Secret `mcp-hub-secrets` mounted as a whole volume at `/etc/mcp-hub/secrets` (`defaultMode: 0400`), `emptyDir` at `/tmp` |
+| `k8s/deployment.yaml` | Deployment `mcp-hub`: 1 replica, `RollingUpdate` with `maxSurge: 0` / `maxUnavailable: 1` (see Operations, "Rollout strategy"), uid/gid 10001, read-only root filesystem, all capabilities dropped, `RuntimeDefault` seccomp, no service-account token, probes on port 8084, Secret `mcp-hub-secrets` mounted as a whole volume at `/etc/mcp-hub/secrets` (`defaultMode: 0400`), `emptyDir` at `/tmp` |
 | `k8s/service.yaml` | ClusterIP Service `mcp-hub`: ports `8083` (`mcp`) and `8084` (`internal`) |
 | `k8s/kustomization.yaml` | Lists both |
 
@@ -31,7 +31,9 @@ Resources are estimates (requests 50m / 128Mi, limits 1 CPU / 320Mi, gate: cgrou
 
 ## Operations
 
-**Registry changes.** `accounts.json` is read only at start-up. The Deployment uses `Recreate`, and an invalid registry makes the new pod exit with code 2 and one `startup_failed` line (it restarts until the registry is fixed), which would take every account down. So, after the Secret changes, **always run the registry check before deleting the pod** (spec 080 §9.6, D66), with the hash computed from the Secret's own `accounts.json`:
+**Rollout strategy.** `RollingUpdate` with `maxSurge: 0` / `maxUnavailable: 1` (#133): the old pod starts terminating before the new one is created, so every rollout costs the new pod's start-up time as downtime. Unlike `Recreate`, a rollout does not wait for a pod that is stuck `Terminating` on a dead node. It is no guarantee of a single pod: Kubernetes does not wait for the old process to exit, so two pods can overlap, normally for seconds, and until the node returns when a node is cut off but keeps running. Rotation of the refresh token stays safe through the row lock on the token row (spec 080 §6.3); a call that waits more than 5 s for that lock fails once with `upstream_error`. The back-off after a provider's 429 and the per-account connection limits are per process, so during an overlap each pod applies its own. Before going back to `Recreate`, run a server-side dry run: the API server rejects `Recreate` while a `rollingUpdate` block remains on the live object (seen in doemefu/homelab-device-service#113).
+
+**Registry changes.** `accounts.json` is read only at start-up. The old pod is stopped before the new one is ready, and an invalid registry makes the new pod exit with code 2 and one `startup_failed` line (it restarts until the registry is fixed), which would take every account down. So, after the Secret changes, **always run the registry check before deleting the pod** (spec 080 §9.6, D66), with the hash computed from the Secret's own `accounts.json`:
 
 ```bash
 S=$(kubectl -n apps get secret mcp-hub-secrets -o jsonpath='{.data.accounts\.json}' | base64 -d | shasum -a 256 | cut -c1-12)

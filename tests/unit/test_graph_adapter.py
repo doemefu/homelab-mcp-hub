@@ -457,6 +457,15 @@ def test_html_body_converted_and_cut_at_256_kib() -> None:
     assert len(detail.body_text.encode()) <= 262_144
 
 
+def test_html_cut_keeps_a_lone_surrogate_so_hidden_text_stays_hidden() -> None:
+    """#147: dropped by the cut, the surrogate would leave a real `</div>` and end the hidden region."""
+    html = "<p>shown</p><div hidden></d\ud800iv>SECRET" + " " * 262_144
+    detail = get(message_routes(full(body={"contentType": "html", "content": html})))
+    assert (detail.body_source, detail.body_cut) == ("text/html-converted", True)
+    assert "shown" in detail.body_text
+    assert "SECRET" not in detail.body_text
+
+
 def test_message_over_cap_falls_back_to_preview() -> None:
     calls: list[str] = []
 

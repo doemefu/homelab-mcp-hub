@@ -117,6 +117,31 @@ def test_logs_contain_check_names_and_no_forbidden_data(
     assert all(set(e) <= allowed_fields(e["event"]) for e in events)
 
 
+def test_arguments_the_sdk_refuses_log_one_line_without_names_or_values(
+    client: TestClient, tokens: TokenFactory, captured: Capture
+) -> None:
+    """#91: the SDK's validation refusal has a `tool_call` line like the hub's own; neither the refused argument (name
+    and value) nor an unknown tool name is logged."""
+    token = tokens.mint()
+    refused = {"limit": "value-sentinel7q", "account": ["name-sentinel7q"]}
+    modern(client, token, "tools/call", {"name": "list_unread", "arguments": refused}, name="list_unread")
+    unknown = {"name": "tool-sentinel7q", "arguments": {"argument-sentinel7q": 1}}
+    modern(client, token, "tools/call", unknown, name="tool-sentinel7q")
+
+    events = [json.loads(line) for line in captured.lines]
+    calls = [e for e in events if e["event"] == "tool_call"]
+    assert len(calls) == 1
+    assert set(calls[0]) <= allowed_fields("tool_call")
+    assert "exception" not in calls[0]
+    expected = {"tool": "list_unread", "outcome": "invalid_argument", "accounts": [], "result_count": 0}
+    assert {key: calls[0][key] for key in expected} == expected
+    assert (calls[0]["sub"], calls[0]["client_id"]) == ("owner-test", "claude-mcp-hub")
+    assert calls[0]["duration_ms"] >= 0
+    text = "\n".join(captured.lines) + "\n".join(message for _, _, message in captured.raw)
+    assert "sentinel7q" not in text
+    assert "limit" not in text
+
+
 # Third-party values of the mail-history test data; each must stay out of every log line (spec 080 §9.7).
 HISTORY_SENTINELS = ("Sentinel9x", "sentinel9x", "Archive-Sentinel9x", "Sent Messages", "Deleted Messages", "INBOX")
 
