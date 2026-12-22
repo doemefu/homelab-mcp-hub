@@ -79,14 +79,14 @@ def captured(monkeypatch: pytest.MonkeyPatch) -> list[Candidate]:
     return seen
 
 
-def test_candidate_from_is_capped_at_320_characters(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_candidate_from_above_320_characters_is_not_kept(monkeypatch: pytest.MonkeyPatch) -> None:
     seen = captured(monkeypatch)
     hostile = "a" * 1500 + "@example.org"
-    server = lm.icloud(inbox=[lm.msg(1, 5, "x", sender=f"<{hostile}>")])
+    server = lm.icloud(inbox=[lm.msg(1, 5, "x", sender=f"<{hostile}>", message_id="<m1@example.org>")])
     page = lm.run(server, lm.query("all"))
     assert [i.ref.uid for i in page.items] == [1]
     [candidate] = seen
-    assert candidate.from_address == hostile[:320]
+    assert (candidate.message_id, candidate.from_address) == (None, None)  # unknown, never shortened (#86)
 
 
 def test_candidate_from_under_the_cap_is_kept_whole_and_still_dedups() -> None:

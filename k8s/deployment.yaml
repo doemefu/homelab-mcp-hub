@@ -7,9 +7,15 @@ metadata:
     app: mcp-hub
 spec:
   replicas: 1
-  # Single writer for token rotation and in-memory 2025-11-25 sessions (spec 080 §9.6).
+  # The old pod starts terminating before the new one is created, but Kubernetes does not wait for it to exit: two pods
+  # can overlap (normally for seconds; longer when a node is lost). Rotation of the refresh token stays safe through the
+  # row lock on the token row (spec 080 §6.3), not through this strategy. Not `Recreate`: it waits for a pod stuck on a
+  # dead node, so a rollout never finishes (#133).
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   selector:
     matchLabels:
       app: mcp-hub
