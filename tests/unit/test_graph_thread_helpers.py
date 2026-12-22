@@ -13,7 +13,7 @@ from mcp_hub.providers.graph_thread import (
     cut_html,
     thread_list_params,
 )
-from mcp_hub.sanitize import html_to_text
+from mcp_hub.sanitize import convert_html, html_to_text
 
 
 def test_constants() -> None:
@@ -45,25 +45,34 @@ def test_body_text_shapes() -> None:
         "hi",
         "text/plain",
         False,
+        False,
     )
     html = body_text({"body": {"contentType": "HTML", "content": "<p>hi</p>"}}, "body")
     assert html is not None
-    assert html[1:] == ("text/html-converted", False)
+    assert html[1:] == ("text/html-converted", False, False)
     assert "hi" in html[0]
-    assert body_text({"body": {"contentType": "weird", "content": "x"}}, "body") == ("x", "text/plain", False)
-    assert body_text({"body": {"content": "x"}}, "body") == ("x", "text/plain", False)
+    assert body_text({"body": {"contentType": "weird", "content": "x"}}, "body") == ("x", "text/plain", False, False)
+    assert body_text({"body": {"content": "x"}}, "body") == ("x", "text/plain", False, False)
     for raw in ({}, {"body": None}, {"body": "x"}, {"body": []}, {"body": {"content": 5}}, {"body": {}}):
         assert body_text(raw, "body") is None
     assert body_text({"body": {"content": "x"}}, "uniqueBody") is None
 
 
+def test_body_text_reports_unreliable_hidden_text() -> None:
+    html = "<span hidden><div>x</span>y</div>"
+    found = body_text({"uniqueBody": {"contentType": "html", "content": html}}, "uniqueBody")
+    assert found is not None
+    assert found[1:] == ("text/html-converted", False, True)
+    assert body_text({"body": {"contentType": "text", "content": html}}, "body") == (html, "text/plain", False, False)
+
+
 def test_body_text_cut_at_64_kib_utf8() -> None:
     exact = "a" * UNIQUE_BODY_BYTES
-    assert body_text({"body": {"content": exact}}, "body") == (exact, "text/plain", False)
+    assert body_text({"body": {"content": exact}}, "body") == (exact, "text/plain", False, False)
     # a 2-byte character straddles the limit: the partial tail is dropped
     straddle = "a" * (UNIQUE_BODY_BYTES - 1) + "é"
     result = body_text({"body": {"content": straddle}}, "body")
-    assert result == ("a" * (UNIQUE_BODY_BYTES - 1), "text/plain", True)
+    assert result == ("a" * (UNIQUE_BODY_BYTES - 1), "text/plain", True, False)
     multi = "€" * 30_000  # 3 bytes each
     result = body_text({"body": {"content": multi}}, "body")
     assert result is not None
@@ -100,11 +109,12 @@ def test_body_text_prefix_encode_matches_whole_encode(unit: str, delta: int) -> 
             *_whole_encode(text)[:1],
             "text/plain",
             _whole_encode(text)[1],
+            False,
         )
         html = f"<p>{text}</p>"
         converted = body_text({"uniqueBody": {"contentType": "html", "content": html}}, "uniqueBody")
         expected, cut = _whole_encode(html_to_text(html))
-        assert converted == (expected, "text/html-converted", cut)
+        assert converted == (expected, "text/html-converted", cut, False)
 
 
 @pytest.mark.parametrize("before", range(UNIQUE_BODY_BYTES - 4, UNIQUE_BODY_BYTES + 2))
@@ -117,6 +127,7 @@ def test_body_text_prefix_encode_with_surrogate_halves_at_the_boundary(before: i
             *_whole_encode(text)[:1],
             "text/plain",
             _whole_encode(text)[1],
+            False,
         )
 
 
@@ -129,7 +140,7 @@ def test_body_text_encodes_only_a_prefix() -> None:
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
-    assert result == ("a" * UNIQUE_BODY_BYTES, "text/plain", True)
+    assert result == ("a" * UNIQUE_BODY_BYTES, "text/plain", True, False)
     assert peak < 512 * 1024, peak
 
 
@@ -203,11 +214,11 @@ def test_a_surrogate_above_the_cap_does_not_join_an_end_tag() -> None:
 def test_the_converter_gets_at_most_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     sizes: list[int] = []
 
-    def spy(html: str) -> str:
+    def spy(html: str, *, cut: bool) -> tuple[str, bool]:
         sizes.append(len(html.encode()))
-        return html_to_text(html)
+        return convert_html(html, cut=cut)
 
-    monkeypatch.setattr(graph_thread, "html_to_text", spy)
+    monkeypatch.setattr(graph_thread, "convert_html", spy)
     _html("<p>\u20ac</p>" * 100_000)
     assert len(sizes) == 1
     assert CAP - 3 <= sizes[0] <= CAP

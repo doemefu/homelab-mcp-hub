@@ -25,6 +25,7 @@ SHAPES = {
     "<? flood": lambda n: "<?" * (n // 2),
     "attribute run": lambda n: "<a " + 'b="c" ' * ((n - 3) // 6),
     "unterminated attribute": lambda n: '<a href="' + "x" * (n - 9),
+    "deep hidden region": lambda n: "<div hidden>" + "<b>" * 500 + "<p><a>x</a></p>" * ((n - 1_512) // 15),
 }
 # Text shapes for `clean` (#59): a long `www.` token that fails the address-host check only at its end, many kept
 # address hosts, and a long host prefix before each `www.` token (the look-back stops after 255 characters).

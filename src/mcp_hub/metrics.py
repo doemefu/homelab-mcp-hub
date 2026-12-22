@@ -43,6 +43,7 @@ StatusName = Literal["ok", "auth_expired", "unreachable", "error", "unknown", "d
 TOOL_NAMES: Final[tuple[str, ...]] = get_args(ToolName)
 TOOL_OUTCOMES: Final[tuple[str, ...]] = ("ok", "partial", "error", *get_args(ErrorCode))
 REJECTION_CHECKS: Final[tuple[str, ...]] = get_args(RejectionCheck)
+HTML_BODY_RESULTS: Final = ("ok", "uncertain")
 STATUSES: Final[tuple[str, ...]] = get_args(StatusName)
 CONTENT_TYPE: Final = "text/plain; version=0.0.4; charset=utf-8"
 
@@ -53,13 +54,14 @@ def _label(value: str) -> str:
 
 
 class Metrics:
-    """Counters of finished tool calls and refused requests. Values outside the enums are never emitted: an unknown
+    """Counters of finished tool calls, refused requests and converted HTML bodies. Values outside the enums are never emitted: an unknown
     tool is dropped, an unknown outcome counts as `error`, an unknown check as `internal`."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._tool_calls = {(tool, outcome): 0 for tool in TOOL_NAMES for outcome in TOOL_OUTCOMES}
         self._rejections = dict.fromkeys(REJECTION_CHECKS, 0)
+        self._html_bodies = dict.fromkeys(HTML_BODY_RESULTS, 0)
 
     def count_tool_call(self, tool: ToolName, outcome: ToolOutcome) -> None:
         if tool not in TOOL_NAMES:
@@ -72,11 +74,17 @@ class Metrics:
         with self._lock:
             self._rejections[check if check in self._rejections else "internal"] += 1
 
+    def count_html_body(self, *, uncertain: bool) -> None:
+        """One HTML body converted for `get_message` or `get_thread` (snippets are not counted)."""
+        with self._lock:
+            self._html_bodies["uncertain" if uncertain else "ok"] += 1
+
     def render(self, statuses: Iterable[tuple[str, str, str]]) -> str:
         """The exposition: `statuses` holds (account id, capability, current status) per configured capability."""
         with self._lock:
             tool_calls = dict(self._tool_calls)
             rejections = dict(self._rejections)
+            html_bodies = dict(self._html_bodies)
         lines = [
             "# HELP mcp_hub_account_status Current status per account and capability (1 = current).",
             "# TYPE mcp_hub_account_status gauge",
@@ -98,4 +106,9 @@ class Metrics:
             "# TYPE mcp_hub_token_rejections_total counter",
         ]
         lines += [f'mcp_hub_token_rejections_total{{check="{check}"}} {n}' for check, n in sorted(rejections.items())]
+        lines += [
+            "# HELP mcp_hub_html_bodies_total HTML mail bodies converted to text, by reliability of the hidden text.",
+            "# TYPE mcp_hub_html_bodies_total counter",
+        ]
+        lines += [f'mcp_hub_html_bodies_total{{result="{result}"}} {n}' for result, n in sorted(html_bodies.items())]
         return "\n".join(lines) + "\n"

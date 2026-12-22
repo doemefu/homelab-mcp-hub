@@ -256,6 +256,21 @@ async def test_get_message_inbound_cut_sets_body_truncated(secrets_dir: Path) ->
 
 
 @pytest.mark.parametrize(
+    ("source", "uncertain", "counted"),
+    [("text/plain", False, (0, 0)), ("text/html-converted", False, (1, 0)), ("text/html-converted", True, (0, 1))],
+)
+async def test_get_message_marks_and_counts_html_bodies(
+    secrets_dir: Path, source: str, uncertain: bool, counted: tuple[int, int]
+) -> None:
+    ctx = context(secrets_dir, {}, detail(body_text="kept", body_source=source, body_uncertain=uncertain))
+    result, _ = await run_get_message(ctx, message_id=ICLOUD_ID, max_chars=500)
+    assert (result.untrusted.body, result.hidden_text_uncertain) == ("kept", uncertain)
+    lines = ctx.metrics.render([]).splitlines()
+    assert f'mcp_hub_html_bodies_total{{result="ok"}} {counted[0]}' in lines
+    assert f'mcp_hub_html_bodies_total{{result="uncertain"}} {counted[1]}' in lines
+
+
+@pytest.mark.parametrize(
     ("error", "code"), [(ProviderError("not_found"), "not_found"), (ProviderError("unreachable"), "unreachable")]
 )
 async def test_get_message_provider_failure_is_a_tool_error(secrets_dir: Path, error: ProviderError, code: str) -> None:

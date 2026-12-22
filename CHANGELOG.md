@@ -8,6 +8,7 @@ Milestone 1 (stage a: no mailbox enabled, 2026-10-01; stage b: icloud mail + cal
 
 ### Added
 
+- `get_message` and each message of `get_thread` carry `hidden_text_uncertain` (spec 080 rev. 4.21 §5.2, §5.3, #13): `true` when malformed HTML around a hidden element keeps the converter from telling hidden and visible text apart reliably. The text itself is unchanged. The new counter `mcp_hub_html_bodies_total{result="ok"|"uncertain"}` counts converted HTML bodies. `scripts/html_browser_check.py` compares converter and flag with headless Chrome.
 - CI memory gate (#84, spec 080 D86): the job `image-smoke` runs `scripts/memory_probe.py` (`search` with the calendar scenario) in the built image under the pod's 320 MiB limit and fails above 290 MiB, on an OOM kill, or when the probe did less than the full work. New probe options `--max-peak-mib` and `--time-scale`.
 - Prometheus metrics at `GET /metrics` on the internal port 8084 (spec 080 §9.7 rev 4.17, homelab#178, #88): `mcp_hub_account_status`, `mcp_hub_tool_calls_total` and `mcp_hub_token_rejections_total` with fixed label enums, every counter series pre-initialised at 0; hand-written exposition, no new dependency. The scrape configuration and the alerts `McpHubAccountAuthExpired` and `McpHubDown` live in the `homelab` repository.
 - Recorded the live Microsoft Graph facts (T1b, 2026-10-22) in `INTERFACES.md` and the test fixtures; the fixture-shape test is no longer an expected failure.

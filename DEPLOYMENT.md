@@ -117,8 +117,14 @@ Expected: hits, no `account_errors`, `incomplete_accounts` plausible (empty for 
 
 ```bash
 kubectl -n apps port-forward svc/mcp-hub 8084:8084 &
-curl -s localhost:8084/metrics | grep -c '^mcp_hub_'          # 120 counter series + 6 per configured capability
+curl -s localhost:8084/metrics | grep -c '^mcp_hub_'          # 122 counter series + 6 per configured capability
 curl -s localhost:8084/metrics | grep 'mcp_hub_account_status{.*} 1$'   # one current status per account and capability
+```
+
+Share of HTML bodies with unreliable hidden text (#13; Prometheus keeps 14 days, so no longer range):
+
+```promql
+sum(increase(mcp_hub_html_bodies_total{job="mcp-hub",result="uncertain"}[14d])) / sum(increase(mcp_hub_html_bodies_total{job="mcp-hub"}[14d]))
 ```
 
 The ServiceMonitor (Service port `internal`, job `mcp-hub`) and the alerts `McpHubAccountAuthExpired` (an account in `auth_expired` for 30 min: re-login per spec 080 §7.3 or replace the app password) and `McpHubDown` (not scrapeable for 10 min while the Deployment wants a replica) are applied from the `homelab` repository (playbook 41). Silence `McpHubDown` for a planned stop that keeps the replica count at 1; scaling to 0 (kill switch L3) does not fire it.

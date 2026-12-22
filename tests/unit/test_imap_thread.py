@@ -426,7 +426,7 @@ def test_one_hostile_member_degrades_only_itself(
             msg(3, 10, "also fine", thrid=THREAD, text=b"<p>ok</p>", bodystructure=html),
         ]
     )
-    decode, convert, remove = imap_thread.decode_part, imap_thread.html_to_text, threads.remove_quotes
+    decode, convert, remove = imap_thread.decode_part, imap_thread.convert_html, threads.remove_quotes
 
     def explode(text: object) -> None:
         if (b"boom" if isinstance(text, bytes) else "boom") in text:  # type: ignore[operator]
@@ -435,7 +435,7 @@ def test_one_hostile_member_degrades_only_itself(
     if stage == "decode":
         monkeypatch.setattr(imap_thread, "decode_part", lambda data, part: (explode(data), decode(data, part))[1])
     elif stage == "html":
-        monkeypatch.setattr(imap_thread, "html_to_text", lambda text: (explode(text), convert(text))[1])
+        monkeypatch.setattr(imap_thread, "convert_html", lambda text, *, cut: (explode(text), convert(text, cut=cut))[1])
     else:
         monkeypatch.setattr(
             threads, "remove_quotes", lambda text, *, subject: (explode(text), remove(text, subject=subject))[1]
