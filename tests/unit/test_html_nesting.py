@@ -50,7 +50,7 @@ def test_generated_well_formed_documents_are_not_flagged() -> None:
         "<html hidden><head></head><body hidden>x</body></html>\n",
         "<div hidden><html><head><title>T</title></head><body>x</body></html></div>Hello",  # a quoted document
         "<a href='#'>z</a><span hidden>x<a href='#'>y</a></span>Hello",
-        "<!doctype html>\n<html>\n<head><title>T</title></head>\n<body style='display:none'>\n<p>x</p>\n</body>\n</html>",
+        "<!doctype html>\n<html><head><title>T</title></head>\n<body style='display:none'>\n<p>x</p></body></html>",
         "<p hidden>x",  # the end tag of p may be omitted
         "<div hidden>" + "<div>" * 100 + "x" + "</div>" * 100 + "</div>Hello",
     ],
