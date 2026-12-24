@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Base images are pinned by tag + multi-arch index digest; Dependabot's docker ecosystem bumps both.
-FROM ghcr.io/astral-sh/uv:0.13.16@sha256:492bbd8e3e2c99944a4c1d7b27710e89394d969552b744997797029223094c09 AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
 FROM python:3.13-slim@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534 AS build
 COPY --from=uv /uv /bin/uv
