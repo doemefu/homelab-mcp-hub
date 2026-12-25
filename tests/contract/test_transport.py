@@ -21,7 +21,7 @@ def test_wrong_host_with_valid_token_gets_421(client: TestClient, tokens: TokenF
 
 def test_wrong_host_without_token_gets_401(client: TestClient) -> None:
     # Authentication runs before the Host check (spec 080 §4.4): the full challenge, not a 421.
-    assert_challenge(modern(client, None, "tools/list", headers={"Host": "evil.example.org"}))
+    assert_challenge(modern(client, None, "tools/list", headers={"Host": "evil.example.org"}), bearer_sent=False)
 
 
 def test_disallowed_origin_gets_403_without_challenge(client: TestClient, tokens: TokenFactory) -> None:
@@ -134,7 +134,7 @@ def test_body_arriving_in_many_chunks_is_refused_once_above_cap(
 
 def test_body_above_cap_without_token_gets_401(client: TestClient) -> None:
     # Authentication runs before the body limit (spec 080 §4.4): the full challenge, not a 413.
-    assert_challenge(_post(client, None, _padded_tools_list(MAX_REQUEST_BODY_BYTES + 1)))
+    assert_challenge(_post(client, None, _padded_tools_list(MAX_REQUEST_BODY_BYTES + 1)), bearer_sent=False)
 
 
 def test_body_above_cap_with_missing_scope_gets_403_first(client: TestClient, tokens: TokenFactory) -> None:
@@ -173,3 +173,11 @@ def test_body_above_cap_logs_status_and_no_body(client: TestClient, tokens: Toke
     for text in ("\n".join(handler.lines), "\n".join(message for _, _, message in handler.raw)):
         assert token not in text
         assert token.split(".")[1] not in text
+
+
+def test_malformed_tool_params_get_a_json_rpc_error(client: TestClient, tokens: TokenFactory) -> None:
+    """Spec 080 §9.7: `arguments` that is not an object is a JSON-RPC error; HTTP 200 since mcp 2.4.0, 400 before."""
+    params = {"name": "list_unread", "arguments": "abc"}
+    response = modern(client, tokens.mint(), "tools/call", params, name="list_unread")
+    assert response.status_code == 200
+    assert body(response)["error"]["code"] == -32602

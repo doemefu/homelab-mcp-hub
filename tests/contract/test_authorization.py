@@ -16,12 +16,12 @@ from tests.support.tokens import TokenFactory
 
 
 def test_no_token_returns_401_with_challenge(client: TestClient) -> None:
-    assert_challenge(modern(client, None, "tools/list"))
+    assert_challenge(modern(client, None, "tools/list"), bearer_sent=False)
 
 
 def test_no_token_handshake_probe_returns_same_challenge(client: TestClient) -> None:
     response, _ = initialize(client, None, headers={"MCP-Protocol-Version": HANDSHAKE})
-    assert_challenge(response)
+    assert_challenge(response, bearer_sent=False)
 
 
 def test_protected_resource_metadata(client: TestClient) -> None:
@@ -214,7 +214,7 @@ def test_malformed_bearer_values_get_401(client: TestClient, value: str) -> None
     # 16 KiB get 400 from the HTTP server or reach the app (401), depending on TCP segmentation (spec §10.3, D53);
     # scripts/smoke_image.sh covers 8 KiB -> 401 and 32 KiB -> 400 or 401 with the challenge, never 2xx.
     response = modern(client, None, "tools/list", headers={"Authorization": value})
-    assert_challenge(response)
+    assert_challenge(response, bearer_sent=value.startswith("Bearer "))
 
 
 def test_jwks_outage_gives_401_and_recovers(

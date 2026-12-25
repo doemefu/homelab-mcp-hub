@@ -5,9 +5,9 @@ description = "Read-only MCP hub for the owner's mail and calendars (doemefu hom
 requires-python = "==3.13.*"
 license = "MIT"
 dependencies = [
-    "mcp==2.3.0",
-    "uvicorn==0.56.0",
-    "starlette==1.10.0",
+    "mcp==2.4.0",
+    "uvicorn==0.58.0",
+    "starlette==1.11.2",
     "pydantic==2.14.4",
     "pyjwt[crypto]==2.15.1",
     "httpx2==2.18.1",

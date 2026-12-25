@@ -243,7 +243,7 @@ def test_an_unexpected_error_in_list_accounts_counts_once_as_upstream_error(
     ("params", "name", "status"),
     [
         ({"name": "no_such_tool", "arguments": {"limit": "abc"}}, "no_such_tool", 200),
-        ({"name": "list_unread", "arguments": "abc"}, "list_unread", 400),
+        ({"name": "list_unread", "arguments": "abc"}, "list_unread", 200),
         ({"name": "list_unread", "arguments": {"limit": "abc"}}, "get_events", 400),
     ],
     ids=["unknown-tool", "arguments-not-an-object", "name-header-mismatch"],
