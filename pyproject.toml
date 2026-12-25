@@ -26,8 +26,8 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "ruff==0.17.7",
-    "mypy==2.4.1",
+    "ruff==0.17.8",
+    "mypy==2.5.0",
     "pytest==9.2.0",
     "pytest-httpserver==1.2.1",
     # Imported directly by tests/support/keys.py and scripts/dev_token.py (approved in spec 080 §9.3).
