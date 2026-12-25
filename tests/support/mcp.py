@@ -67,13 +67,15 @@ def body(response: httpx2.Response) -> dict[str, Any]:
     return response.json()  # type: ignore[no-any-return]
 
 
-def assert_challenge(response: httpx2.Response, status: int = 401) -> None:
-    """The Bearer challenge of spec 080 §4.4, with the scope parameter exactly once."""
+def assert_challenge(response: httpx2.Response, status: int = 401, *, bearer_sent: bool = True) -> None:
+    """The Bearer challenge of spec 080 §4.4, with the scope parameter exactly once; no error without a token (D92)."""
     assert response.status_code == status
     challenge = response.headers["www-authenticate"]
     assert challenge.startswith("Bearer ")
     assert f'resource_metadata="{METADATA_URL}"' in challenge
     assert challenge.count(SCOPE_PARAM) == 1
-    if status == 401:
+    if not bearer_sent:
+        assert "error" not in challenge
+    elif status == 401:
         assert 'error="invalid_token"' in challenge
         assert 'error_description="Authentication required"' in challenge

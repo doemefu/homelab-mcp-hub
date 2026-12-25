@@ -50,6 +50,7 @@ Milestone 1 (stage a: no mailbox enabled, 2026-10-01; stage b: icloud mail + cal
 
 ### Changed
 
+- `mcp` 2.4.0, `starlette` 1.11.2 and `uvicorn` 0.58.0 (spec 080 rev. 4.23, D92, #153). Visible to clients: the `WWW-Authenticate` header of a 401 for a request without a Bearer token no longer carries `error="invalid_token"` (a refused token still does); on protocol 2026-07-28 a tool call whose `arguments` is not an object gets its JSON-RPC error with HTTP 200 instead of 400; the generated titles are gone from the tool schemas; validation errors no longer repeat the rejected value; JSON-looking text in an optional string argument stays text, so `"null"` is refused where it is not a valid value instead of being read as omitted (JSON `null` still is).
 - A tool call whose arguments the SDK refuses against the input schema now writes a `tool_call` line and counts in `mcp_hub_tool_calls_total` as `invalid_argument` (spec 080 §9.7, #91); the answer to the client is unchanged.
 - An unexpected hub error in `list_accounts` now writes a `tool_call` line and counts in `mcp_hub_tool_calls_total` as `upstream_error`, with `exception` (class name only), like the other tools (#91); the answer to the client is unchanged.
 - A `tool_call` line written for an unexpected hub error (`outcome: upstream_error` from the tool-wide guard) carries `exception` with the class name (#73 I3). Shared constants and checks of the IMAP and Graph adapters have one definition each (#53); no behaviour change.

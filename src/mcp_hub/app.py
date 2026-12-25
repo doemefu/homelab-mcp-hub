@@ -52,7 +52,7 @@ _log = logging.getLogger("mcp_hub.http")
 
 
 class ChallengeScopeMiddleware:
-    """Appends scope="…" to the SDK's 401/403 Bearer challenges."""
+    """Appends scope="…" to the SDK's 401/403 Bearer challenges that lack it (spec 080 §4.4)."""
 
     def __init__(self, app: ASGIApp, scopes: tuple[str, ...]) -> None:
         self._app = app

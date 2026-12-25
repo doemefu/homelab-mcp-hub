@@ -16,12 +16,12 @@ from tests.support.tokens import TokenFactory
 
 
 def test_no_token_returns_401_with_challenge(client: TestClient) -> None:
-    assert_challenge(modern(client, None, "tools/list"))
+    assert_challenge(modern(client, None, "tools/list"), bearer_sent=False)
 
 
 def test_no_token_handshake_probe_returns_same_challenge(client: TestClient) -> None:
     response, _ = initialize(client, None, headers={"MCP-Protocol-Version": HANDSHAKE})
-    assert_challenge(response)
+    assert_challenge(response, bearer_sent=False)
 
 
 def test_protected_resource_metadata(client: TestClient) -> None:
@@ -197,24 +197,25 @@ def test_unknown_kid_refetch_throttled(
 
 
 @pytest.mark.parametrize(
-    "value",
+    ("value", "bearer_sent"),
     [
-        "Bearer ",
-        "bearer",
-        "Bearer  x.y.z",
-        "Bearer abc.def.ghi",
-        "Bearer W10.e30.",
-        "Basic dXNlcjpwYXNz",
-        "Bearer " + "a" * 100_000,
+        ("Bearer ", True),
+        ("bearer", False),
+        ("bearer x.y.z", True),
+        ("Bearer  x.y.z", True),
+        ("Bearer abc.def.ghi", True),
+        ("Bearer W10.e30.", True),
+        ("Basic dXNlcjpwYXNz", False),
+        ("Bearer " + "a" * 100_000, True),
     ],
-    ids=["empty", "no-token", "double-space", "not-base64", "header-array", "basic", "huge"],
+    ids=["empty", "no-token", "lowercase", "double-space", "not-base64", "header-array", "basic", "huge"],
 )
-def test_malformed_bearer_values_get_401(client: TestClient, value: str) -> None:
+def test_malformed_bearer_values_get_401(client: TestClient, value: str, bearer_sent: bool) -> None:
     # In-process (no HTTP server): "huge" deterministically proves the 401 path. Through uvicorn, headers above about
     # 16 KiB get 400 from the HTTP server or reach the app (401), depending on TCP segmentation (spec §10.3, D53);
     # scripts/smoke_image.sh covers 8 KiB -> 401 and 32 KiB -> 400 or 401 with the challenge, never 2xx.
     response = modern(client, None, "tools/list", headers={"Authorization": value})
-    assert_challenge(response)
+    assert_challenge(response, bearer_sent=bearer_sent)
 
 
 def test_jwks_outage_gives_401_and_recovers(

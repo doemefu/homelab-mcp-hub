@@ -1,6 +1,7 @@
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from starlette.testclient import TestClient
@@ -61,6 +62,30 @@ def test_mail_tools_are_listed_read_only_with_output_schema(wired: TestClient, t
     assert properties["direction"]["enum"] == ["incoming", "outgoing", None]
 
 
+@pytest.mark.parametrize(
+    ("argument", "code"),
+    [
+        ("account", "unknown_account"),
+        ("since", "invalid_argument"),
+        ("folder", "invalid_argument"),
+        ("cursor", "invalid_cursor"),
+    ],
+)
+def test_the_text_null_is_a_value_not_an_omitted_argument(
+    wired: TestClient, tokens: TokenFactory, argument: str, code: str
+) -> None:
+    """Since mcp 2.4.0 the SDK no longer decodes the text "null" of an optional string to None; JSON null still is."""
+
+    def call(value: str | None) -> Any:
+        params = {"name": "list_messages", "arguments": {argument: value}}
+        return body(modern(wired, tokens.mint(), "tools/call", params, name="list_messages"))["result"]
+
+    refused = call("null")
+    assert refused["isError"] is True
+    assert json.loads(refused["content"][0]["text"])["code"] == code
+    assert call(None)["isError"] is False
+
+
 def test_get_message_status_schema(wired: TestClient, tokens: TokenFactory) -> None:
     tools = {t["name"]: t for t in body(modern(wired, tokens.mint(), "tools/list"))["result"]["tools"]}
     tool = tools["get_message_status"]
@@ -78,7 +103,7 @@ def test_get_message_status_schema(wired: TestClient, tokens: TokenFactory) -> N
     refs = schema["properties"]["refs"]
     assert (refs["type"], refs["items"], refs["minItems"], refs["maxItems"]) == ("array", {"type": "string"}, 1, 50)
     output = tool["outputSchema"]
-    assert output["properties"]["next_cursor"] == {"title": "Next Cursor", "type": "null"}
+    assert output["properties"]["next_cursor"] == {"type": "null"}
     item = output["$defs"]["StatusItem"]
     assert "input" not in item["required"]  # present only when it differs from `ref`
     assert set(item["required"]) == set(item["properties"]) - {"input"}

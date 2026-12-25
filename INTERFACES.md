@@ -29,14 +29,14 @@ The root form `/.well-known/oauth-protected-resource` answers 404.
 
 | Status | When | `WWW-Authenticate` |
 |--------|------|--------------------|
-| 401 | Missing or invalid token (any failure of the validation rules below), whatever the `Host`, the `Origin` or the body size | `Bearer error="invalid_token", error_description="Authentication required", resource_metadata="https://mcp.furchert.ch/.well-known/oauth-protected-resource/mcp", scope="mail:read calendar:read"` |
+| 401 | Missing or invalid token (any failure of the validation rules below), whatever the `Host`, the `Origin` or the body size | `Bearer error="invalid_token", error_description="Authentication required", resource_metadata="https://mcp.furchert.ch/.well-known/oauth-protected-resource/mcp", scope="mail:read calendar:read"`; without `error` and `error_description` when the request carried no Bearer token (D92) |
 | 403 | Valid token that lacks one or both required scopes | `Bearer error="insufficient_scope", error_description="Required scope: …", resource_metadata="…", scope="mail:read calendar:read"` |
 | 413 | SDK-generated: valid token with both scopes, request body above 256 KiB (declared by `Content-Length` or streamed); refused before the body is parsed, text `Request body too large`; request log `check: "body_size"` | none |
 | 421 | Valid token, `Host` is not `mcp.furchert.ch` | none |
 | 403 | Valid token, `Origin` present and not `https://claude.ai` or `https://claude.com` | none |
 | 400 or 401 | Request headers above about 16 KiB (for example an oversized bearer value): 400 from the HTTP server when the header block arrives in several reads, otherwise 401 with the challenge from the hub; never 2xx | 401: the challenge above |
 
-The hub appends `scope="mail:read calendar:read"` exactly once to every Bearer challenge. The error description never reveals which check failed. Authentication and the scope check run before the body-size limit, and the body-size limit before the `Host`/`Origin` checks, so without a valid token every request gets the 401.
+Every Bearer challenge carries `scope="mail:read calendar:read"` exactly once; the hub appends it where the SDK does not (the 401). The error description never reveals which check failed. Authentication and the scope check run before the body-size limit, and the body-size limit before the `Host`/`Origin` checks, so without a valid token every request gets the 401.
 
 ### Token validation rules (§4.3)
 
@@ -363,7 +363,7 @@ Port 8083 serves no health or metrics routes; port 8084 serves no MCP routes.
 | Family | Type | Labels |
 |--------|------|--------|
 | `mcp_hub_account_status` | gauge | `account` (registry id), `capability` (`mail`, `calendar`; only those the account has), `status` (`ok`, `auth_expired`, `unreachable`, `error`, `unknown`, `disabled`): 1 for the current status, 0 for the others; computed on each scrape from the same view as `list_accounts` |
-| `mcp_hub_tool_calls_total` | counter | `tool` (the 8 tools), `outcome` (`ok`, `partial`, `error` and the 10 error codes): one per finished tool call (104 series), including a call whose arguments the SDK refuses against the input schema before the tool runs (`invalid_argument`; that answer carries the SDK's validation text, not the §5.1 body). Not counted: an unknown tool name, and a request refused before it becomes a tool call (HTTP 400, for example when `arguments` is not an object) |
+| `mcp_hub_tool_calls_total` | counter | `tool` (the 8 tools), `outcome` (`ok`, `partial`, `error` and the 10 error codes): one per finished tool call (104 series), including a call whose arguments the SDK refuses against the input schema before the tool runs (`invalid_argument`; that answer carries the SDK's validation text, not the §5.1 body). Not counted: an unknown tool name, and a request refused before it becomes a tool call: a header mismatch or a malformed envelope or `_meta` (HTTP 400), or a malformed tool-call field, for example `arguments` that is not an object (JSON-RPC error `-32602`, on protocol 2026-07-28 with HTTP 200) |
 | `mcp_hub_token_rejections_total` | counter | `check`: the `check` value of the `token_rejected` line (`malformed`, `algorithm`, `signature`, `type`, `issuer`, `audience`, `client`, `time`, `required_claims`, `subject`, `scope_format`, `internal`) or of the `request` line (`scope`, `host`, `origin`, `body_size`); one per refused request (16 series). A request without a bearer token is not counted; a refused bearer token on the metadata route or an unknown path counts too |
 | `mcp_hub_html_bodies_total` | counter | `result` (`ok`, `uncertain`): one per HTML body converted for `get_message` or `get_thread` (2 series), `uncertain` when the result carries `hidden_text_uncertain: true`; the sum of both is the number of converted bodies. A body read twice counts twice; snippets and `text/plain` bodies are not counted |
 
