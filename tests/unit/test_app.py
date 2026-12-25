@@ -1,8 +1,9 @@
 import pytest
+from starlette.responses import Response
 from starlette.testclient import TestClient
 
 import mcp_hub.app as app_module
-from mcp_hub.app import HubApp
+from mcp_hub.app import REQUIRED_SCOPES, ChallengeScopeMiddleware, HubApp
 from mcp_hub.config import Settings
 from mcp_hub.registry import load_registry
 from mcp_hub.tokenstore.store import StoreConfig
@@ -39,3 +40,12 @@ def test_production_adapters_get_the_token_store_configuration(
     monkeypatch.setattr(app_module, "MailboxOpener", recording)
     app_module.create_app(settings, load_registry(settings.secrets_dir / "accounts.json"))
     assert stores == [StoreConfig.from_settings(settings)]
+
+
+@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize("sent", ['Bearer error="x"', 'Bearer error="x", scope="mail:read calendar:read"'])
+def test_the_scope_is_added_to_a_challenge_only_where_it_is_missing(status: int, sent: str) -> None:
+    """Spec 080 §4.4: the SDK names the scopes on a 403 since mcp 2.4.0, up to 2.3.0 it did not."""
+    app = ChallengeScopeMiddleware(Response(status_code=status, headers={"WWW-Authenticate": sent}), REQUIRED_SCOPES)
+    challenge = TestClient(app).get("/").headers["www-authenticate"]
+    assert challenge == 'Bearer error="x", scope="mail:read calendar:read"'

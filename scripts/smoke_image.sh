@@ -51,6 +51,7 @@ token() { (cd "$ROOT" && uv run python scripts/dev_token.py mint --dir "$WORK" -
 
 [ "$(mcp "")" = "401" ] || fail "no token"
 grep -qi 'resource_metadata="https://mcp.furchert.ch/.well-known/oauth-protected-resource/mcp", scope="mail:read calendar:read"' "$WORK/headers" || fail "challenge"
+grep -qi 'error=' "$WORK/headers" && fail "error in the challenge without a token"
 [ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: mcp.furchert.ch' http://127.0.0.1:18083/.well-known/oauth-protected-resource/mcp)" = "200" ] || fail "metadata"
 VALID="$(token valid)"
 [ "$(mcp "$VALID")" = "200" ] || fail "valid token"

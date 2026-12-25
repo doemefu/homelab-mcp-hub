@@ -181,3 +181,12 @@ def test_malformed_tool_params_get_a_json_rpc_error(client: TestClient, tokens: 
     response = modern(client, tokens.mint(), "tools/call", params, name="list_unread")
     assert response.status_code == 200
     assert body(response)["error"]["code"] == -32602
+
+
+def test_malformed_meta_stays_http_400(client: TestClient, tokens: TokenFactory) -> None:
+    payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+    headers = {"Accept": ACCEPT, "Content-Type": "application/json", "MCP-Protocol-Version": MODERN}
+    headers |= {"Mcp-Method": "tools/list"} | auth(tokens.mint())
+    response = client.post("/mcp", headers=headers, json=payload)
+    assert response.status_code == 400
+    assert body(response)["error"]["code"] == -32602

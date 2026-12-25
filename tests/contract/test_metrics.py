@@ -190,6 +190,21 @@ def test_arguments_the_sdk_refuses_count_once(
     assert result["content"][0]["text"].startswith(f"Error executing tool {tool}: ")  # the SDK's answer, unchanged
 
 
+@pytest.mark.parametrize("version", [MODERN, HANDSHAKE])
+def test_the_answer_to_a_refused_argument_does_not_repeat_the_value(
+    client: TestClient, tokens: TokenFactory, version: str
+) -> None:
+    """Spec 080 §5.1: the SDK's text names the argument, never the refused value (since mcp 2.4.0)."""
+    params: dict[str, object] = {"name": "list_unread", "arguments": {"limit": "sentinel7q"}}
+    if version == MODERN:
+        response = modern(client, tokens.mint(), "tools/call", params, name="list_unread")
+    else:
+        response = handshake_call(client, tokens.mint(), params)
+    text = body(response)["result"]["content"][0]["text"]
+    assert "limit" in text
+    assert "sentinel7q" not in text
+
+
 def test_a_validation_error_inside_a_tool_is_no_refused_argument(
     hub: HubApp, client: TestClient, tokens: TokenFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
